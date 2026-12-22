@@ -67,7 +67,7 @@ lists the comparisons best first.
 | `--audience`   | see below         | Who will hear the line, e.g. "my director" or "new engineers".       |
 | `--world`      | none              | A world you prefer. It gets a draft, and goes first if it holds up.  |
 | `--model`      | `claude-opus-5-6` | Claude model ID for every step.                                      |
-| `--step-model` | none              | A model for one step, e.g. `scout=claude-fable-5-2`. Repeatable.  |
+| `--step-model` | none              | A model for one step, e.g. `scout=claude-fable-5-2`. Repeatable.     |
 | `--effort`     | `high`            | Reasoning effort: `low`, `medium`, `high`, `xhigh`, or `max`.        |
 | `--file`       | none              | Read the summary from a file. `-` means stdin.                       |
 | `--json`       | off               | Print the whole result as JSON, work included.                       |
