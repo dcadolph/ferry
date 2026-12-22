@@ -140,6 +140,27 @@ func TestLoadSettings(t *testing.T) {
 			logLevel: config.DefaultLogLevel,
 		},
 		Want: nil,
+	}, { // Test 16: Step models are cleaned up, and a later pair for a step wins.
+		Flags: map[*pflag.Flag]string{
+			&config.FlagStepModel: " Scout = a ,judge=b,scout=c",
+		},
+		WantResult: settings{
+			model:      config.DefaultModel,
+			stepModels: map[engine.Step]string{engine.StepScout: "c", engine.StepJudge: "b"},
+			effort:     config.DefaultEffort,
+			timeout:    config.DefaultTimeout,
+			logLevel:   config.DefaultLogLevel,
+		},
+		Want: nil,
+	}, { // Test 17: A step the engine does not have is a usage error.
+		Flags: map[*pflag.Flag]string{&config.FlagStepModel: "polish=a"},
+		Want:  ErrUsage,
+	}, { // Test 18: A step model with no model is a usage error.
+		Env:  map[string]string{"FERRY_STEP_MODEL": "scout="},
+		Want: ErrUsage,
+	}, { // Test 19: A step model with no step is a usage error.
+		Flags: map[*pflag.Flag]string{&config.FlagStepModel: "claude-fable-5-2"},
+		Want:  ErrUsage,
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
@@ -177,18 +198,20 @@ func TestSettingsMapping(t *testing.T) {
 		WantResult engine.Input
 	}{{ // Test 0: Every field that matters reaches the client and the engine.
 		In: settings{
-			audience: "the board",
-			worlds:   []string{"sports"},
-			model:    "claude-test",
-			effort:   "max",
-			timeout:  30 * time.Second,
+			audience:   "the board",
+			worlds:     []string{"sports"},
+			model:      "claude-test",
+			stepModels: map[engine.Step]string{engine.StepScout: "claude-other"},
+			effort:     "max",
+			timeout:    30 * time.Second,
 		},
 		Summary: "the summary",
 		WantOpts: claude.Options{
-			Model:     "claude-test",
-			Effort:    "max",
-			MaxTokens: claude.DeepMaxTokens,
-			Timeout:   30 * time.Second,
+			Model:      "claude-test",
+			StepModels: map[engine.Step]string{engine.StepScout: "claude-other"},
+			Effort:     "max",
+			MaxTokens:  claude.DeepMaxTokens,
+			Timeout:    30 * time.Second,
 		},
 		WantResult: engine.Input{
 			Summary: "the summary", Audience: "the board", Worlds: []string{"sports"},

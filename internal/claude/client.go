@@ -21,7 +21,7 @@ import (
 // Defaults for the Claude client.
 const (
 	// DefaultModel is the model called when Options.Model is empty.
-	DefaultModel = "claude-opus-5-5"
+	DefaultModel = "claude-opus-5-6"
 	// DefaultEffort is the effort used when Options.Effort is empty.
 	DefaultEffort = "high"
 	// DefaultMaxTokens is the reply cap used when Options.MaxTokens is zero. It suits efforts
@@ -33,6 +33,18 @@ const (
 	DeepMaxTokens = 32000
 )
 
+const (
+	// noRetentionModel is a model that works on an account with zero data retention.
+	noRetentionModel = "claude-opus-5-5"
+	// retentionText is the part of a 400 message that marks a model the account may not use
+	// because its data retention is off. That error carries no code to match on.
+	retentionText = "data retention"
+	// stopSchema is the stop reason of a reply that never matched the request's schema.
+	stopSchema anthropic.BetaStopReason = "schema_enforcement_failed"
+	// schemaSends is how many times a request goes out when its reply never matches the schema.
+	schemaSends = 2
+)
+
 // authHint tells the user how to give the SDK a credential.
 const authHint = "set ANTHROPIC_API_KEY or run ant auth login"
 
@@ -40,6 +52,9 @@ const authHint = "set ANTHROPIC_API_KEY or run ant auth login"
 type Options struct {
 	// Model is the Claude model ID to call. Empty means DefaultModel.
 	Model string
+	// StepModels gives single steps their own model, over Model. The recheck step takes the
+	// gate's model unless it has its own.
+	StepModels map[engine.Step]string
 	// Effort is the reasoning effort: low, medium, high, xhigh, or max. Empty means DefaultEffort.
 	Effort string
 	// MaxTokens caps the length of each reply. Zero means DefaultMaxTokens.
@@ -131,34 +146,56 @@ func newClient(opts Options, extra ...option.RequestOption) (*Client, error) {
 }
 
 // Complete sends req to Claude and returns the reply text. The reply must match req.Schema
-// when it is set, and an empty req.System sends no system prompt. Options.Timeout limits the
-// whole call: the SDK still retries a rate limit or a server error, but only inside that
-// limit, and a call that runs out of time is not sent again. Complete writes one debug line
-// for each call to the logger ctx carries, with the step, the model, the stop reason, the
-// token counts, and the time taken, and never the prompt, the reply, or a credential.
+// when it is set, and an empty req.System sends no system prompt. A reply that Claude could not
+// fit to the schema is asked for once more. Options.Timeout limits the whole call, that second
+// request included: the SDK still retries a rate limit or a server error, but only inside that
+// limit, and a call that runs out of time is not sent again. Complete writes one debug line for
+// each request to the logger ctx carries, with the step, the model, the stop reason, the token
+// counts, and the time taken, and never the prompt, the reply, or a credential.
 func (c *Client) Complete(ctx context.Context, req engine.Request) (string, error) {
-	log := logutil.UnwrapLogger(ctx)
 	callCtx := ctx
 	if c.opts.Timeout > 0 {
 		var cancel context.CancelFunc
 		callCtx, cancel = context.WithTimeout(ctx, c.opts.Timeout)
 		defer cancel()
 	}
+	var (
+		text string
+		err  error
+	)
+	for range schemaSends {
+		var msg *anthropic.BetaMessage
+		if msg, err = c.send(ctx, callCtx, req); err != nil {
+			return "", err
+		}
+		if text, err = c.reply(msg); !errors.Is(err, ErrSchema) {
+			break
+		}
+	}
+	return text, err
+}
+
+// send makes one request for req under callCtx and logs what came of it. Ctx is the caller's
+// own context, which tells the client's time limit apart from the caller's.
+func (c *Client) send(ctx, callCtx context.Context, req engine.Request) (*anthropic.BetaMessage, error) {
+	log := logutil.UnwrapLogger(ctx)
+	model, _ := c.opts.modelFor(req.Step)
 	start := time.Now()
 	msg, err := c.sdk.Beta.Messages.New(callCtx, c.params(req))
 	if err != nil {
+		event := "model call failed"
 		if c.opts.Timeout > 0 && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
-			err = &timeoutError{limit: c.opts.Timeout}
+			event, err = "model call timed out", &timeoutError{limit: c.opts.Timeout}
 		} else {
-			err = classify(err)
+			err = c.classify(req.Step, err)
 		}
-		log.Debug("model call failed",
+		log.Debug(event,
 			zap.String("step", string(req.Step)),
-			zap.String("model", c.opts.Model),
+			zap.String("model", model),
 			zap.Duration("elapsed", time.Since(start)),
 			zap.Error(err),
 		)
-		return "", err
+		return nil, err
 	}
 	if msg != nil {
 		log.Debug("model call",
@@ -166,18 +203,33 @@ func (c *Client) Complete(ctx context.Context, req engine.Request) (string, erro
 			zap.String("model", msg.Model),
 			zap.String("stop_reason", string(msg.StopReason)),
 			zap.Int64("input_tokens", msg.Usage.InputTokens),
+			zap.Int64("cache_write_tokens", msg.Usage.CacheCreationInputTokens),
+			zap.Int64("cache_read_tokens", msg.Usage.CacheReadInputTokens),
 			zap.Int64("output_tokens", msg.Usage.OutputTokens),
 			zap.Duration("elapsed", time.Since(start)),
 		)
 	}
-	return c.reply(msg)
+	return msg, nil
+}
+
+// modelFor returns the model step runs on, and the step whose entry in StepModels chose it. The
+// second result is empty when Model did.
+func (o Options) modelFor(step engine.Step) (string, engine.Step) {
+	if m := o.StepModels[step]; m != "" {
+		return m, step
+	}
+	if m := o.StepModels[engine.StepGate]; m != "" && step == engine.StepRecheck {
+		return m, engine.StepGate
+	}
+	return o.Model, ""
 }
 
 // params builds the SDK request for req. Thinking stays unset because adaptive thinking is the
 // default on current models and other settings are rejected.
 func (c *Client) params(req engine.Request) anthropic.BetaMessageNewParams {
+	model, _ := c.opts.modelFor(req.Step)
 	params := anthropic.BetaMessageNewParams{
-		Model:     c.opts.Model,
+		Model:     model,
 		MaxTokens: c.opts.MaxTokens,
 		Messages: []anthropic.BetaMessageParam{
 			anthropic.NewBetaUserMessage(anthropic.NewBetaTextBlock(req.Prompt)),
@@ -193,7 +245,7 @@ func (c *Client) params(req engine.Request) anthropic.BetaMessageNewParams {
 	if len(req.Schema) > 0 {
 		params.OutputConfig.Format = anthropic.BetaJSONOutputFormatParam{Schema: req.Schema}
 	}
-	if fallbackModel(c.opts.Model) {
+	if fallbackModel(model) {
 		params.Fallbacks = anthropic.BetaFallbacksParamOfDefault()
 		params.Betas = []anthropic.AnthropicBeta{
 			anthropic.AnthropicBetaServerSideFallback2026_07_01,
@@ -205,8 +257,8 @@ func (c *Client) params(req engine.Request) anthropic.BetaMessageNewParams {
 // fallbackModel reports whether model takes the server-side refusal fallback.
 func fallbackModel(model string) bool {
 	switch model {
-	case "claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5",
-		"claude-sonnet-5-5":
+	case "claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-6", "claude-opus-5-5",
+		"claude-opus-5", "claude-sonnet-5-6", "claude-sonnet-5-5":
 		return true
 	default:
 		return false
@@ -219,6 +271,8 @@ func (c *Client) reply(msg *anthropic.BetaMessage) (string, error) {
 		return "", fmt.Errorf("%w: no message", ErrEmpty)
 	}
 	switch msg.StopReason {
+	case stopSchema:
+		return "", ErrSchema
 	case anthropic.BetaStopReasonRefusal:
 		return "", refusal(msg.StopDetails)
 	case anthropic.BetaStopReasonMaxTokens:
@@ -252,9 +306,9 @@ func refusal(details anthropic.BetaRefusalStopDetails) error {
 	return fmt.Errorf("%w: category %s: %s", ErrRefused, category, explanation)
 }
 
-// classify maps an error from the SDK to this package's errors and keeps err in the chain.
+// classify maps an error from the SDK on a request for step to this package's errors and keeps err in the chain.
 // Context errors keep their identity so callers can tell a cancel or a deadline apart.
-func classify(err error) error {
+func (c *Client) classify(step engine.Step, err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return fmt.Errorf("claude request stopped: %w", err)
 	}
@@ -263,6 +317,9 @@ func classify(err error) error {
 		return fmt.Errorf("%w: %w", ErrRequest, err)
 	}
 	switch code := apiErr.StatusCode; {
+	case code == http.StatusBadRequest &&
+		strings.Contains(strings.ToLower(apiErr.Message), retentionText):
+		return fmt.Errorf("%w: %w", c.retention(step), err)
 	case code == http.StatusUnauthorized, code == http.StatusForbidden:
 		return fmt.Errorf("%w: %s: %w", ErrAuth, authHint, err)
 	case code == http.StatusTooManyRequests:
@@ -272,4 +329,15 @@ func classify(err error) error {
 	default:
 		return fmt.Errorf("%w: %w", ErrAPI, err)
 	}
+}
+
+// retention returns ErrRetention with the model step ran on and the flag that gets around it.
+func (c *Client) retention(step engine.Step) error {
+	model, key := c.opts.modelFor(step)
+	flag := "--model "
+	if key != "" {
+		flag = "--step-model " + string(key) + "="
+	}
+	return fmt.Errorf("%w: %s needs 30-day data retention, which is off for this account: use %s%s",
+		ErrRetention, model, flag, noRetentionModel)
 }

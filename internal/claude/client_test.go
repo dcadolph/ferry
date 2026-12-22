@@ -318,6 +318,10 @@ func TestFallbackModel(t *testing.T) {
 		Model: "claude-sonnet-5",
 	}, { // Test 7: An empty model does not.
 		Model: "",
+	}, { // Test 8: Claude Opus 5.6 takes fallbacks.
+		Model: "claude-opus-5-6", WantFallback: true,
+	}, { // Test 9: Claude Sonnet 5.6 takes fallbacks.
+		Model: "claude-sonnet-5-6", WantFallback: true,
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
@@ -360,10 +364,10 @@ func TestCompleteRequest(t *testing.T) {
 		Request      engine.Request
 		Options      Options
 		WantFallback bool
-	}{{ // Test 0: The defaults send Claude Opus 5.5 at high effort with fallbacks.
+	}{{ // Test 0: The defaults send Claude Opus 5.6 at high effort with fallbacks.
 		Request: full,
 		WantBody: map[string]any{
-			"model": "claude-opus-5-5", "max_tokens": float64(16000),
+			"model": "claude-opus-5-6", "max_tokens": float64(16000),
 			"system": system, "messages": messages,
 			"output_config": map[string]any{"effort": "high", "format": format},
 			"fallbacks":     "default",
@@ -415,6 +419,18 @@ func TestCompleteRequest(t *testing.T) {
 			"system": system, "messages": messages,
 			"output_config": map[string]any{"effort": "max", "format": format},
 		},
+	}, { // Test 6: A step's own model goes out in place of the main one, fallbacks included.
+		Options: Options{
+			Model: "claude-haiku-5-5", StepModels: map[engine.Step]string{engine.StepDraft: "claude-fable-5-2"},
+		},
+		Request: full,
+		WantBody: map[string]any{
+			"model": "claude-fable-5-2", "max_tokens": float64(16000),
+			"system": system, "messages": messages,
+			"output_config": map[string]any{"effort": "high", "format": format},
+			"fallbacks":     "default",
+		},
+		WantFallback: true,
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
@@ -531,6 +547,13 @@ func TestCompleteReply(t *testing.T) {
 		Status: http.StatusNotFound,
 		Body:   testAPIError("not_found_error", "model not found"),
 		Want:   ErrAPI,
+	}, { // Test 14: A model that needs data retention gives ErrRetention and names the way around.
+		Status: http.StatusBadRequest,
+		Body: testAPIError("invalid_request_error", "In order to access this model, your "+
+			"organization or workspace must have data retention enabled."),
+		Want: ErrRetention,
+		WantContains: "claude-opus-5-6 needs 30-day data retention, which is off for this account: " +
+			"use --model claude-opus-5-5",
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
@@ -760,5 +783,126 @@ func TestCompleteLogs(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestModelFor checks which model each step runs on, and which entry chose it.
+func TestModelFor(t *testing.T) {
+	t.Parallel()
+	gate := map[engine.Step]string{engine.StepGate: "gate-model"}
+	both := map[engine.Step]string{engine.StepGate: "gate-model", engine.StepRecheck: "recheck-model"}
+	tests := []struct {
+		StepModels map[engine.Step]string
+		Step       engine.Step
+		WantModel  string
+		WantKey    engine.Step
+	}{{ // Test 0: No step models leaves every step on the main model.
+		Step: engine.StepScout, WantModel: "main-model",
+	}, { // Test 1: A step with its own model uses it.
+		StepModels: gate, Step: engine.StepGate, WantModel: "gate-model", WantKey: engine.StepGate,
+	}, { // Test 2: The recheck follows the gate.
+		StepModels: gate, Step: engine.StepRecheck, WantModel: "gate-model", WantKey: engine.StepGate,
+	}, { // Test 3: The recheck's own model wins over the gate's.
+		StepModels: both, Step: engine.StepRecheck,
+		WantModel: "recheck-model", WantKey: engine.StepRecheck,
+	}, { // Test 4: Other steps stay on the main model.
+		StepModels: both, Step: engine.StepJudge, WantModel: "main-model",
+	}}
+	for testNum, test := range tests {
+		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
+			t.Parallel()
+			model, key := Options{Model: "main-model", StepModels: test.StepModels}.modelFor(test.Step)
+			if diff := cmp.Diff(test.WantModel, model); diff != "" {
+				t.Errorf("model mismatch (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(test.WantKey, key); diff != "" {
+				t.Errorf("entry mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestRetentionStep checks that a step's own model gets advice that names --step-model, since
+// --model would not change that step.
+func TestRetentionStep(t *testing.T) {
+	t.Parallel()
+	srv := newTestServer(t, testReply(http.StatusBadRequest, testAPIError("invalid_request_error",
+		"In order to access this model, your organization or workspace must have data retention enabled.")))
+	c := newTestClient(t, Options{
+		StepModels: map[engine.Step]string{engine.StepGate: "claude-fable-5-2"},
+	}, srv.URL)
+	_, err := c.Complete(context.Background(), engine.Request{Step: engine.StepRecheck, Prompt: "Check it."})
+	if !errors.Is(err, ErrRetention) {
+		t.Fatalf("Complete() error = %v, want %v", err, ErrRetention)
+	}
+	want := "claude-fable-5-2 needs 30-day data retention, which is off for this account: " +
+		"use --step-model gate=claude-opus-5-5"
+	if !strings.Contains(err.Error(), want) {
+		t.Errorf("error %q does not mention %q", err, want)
+	}
+}
+
+// TestCompleteSchema checks that a reply Claude could not fit to the schema is asked for once
+// more, and that a second one ends in ErrSchema.
+func TestCompleteSchema(t *testing.T) {
+	t.Parallel()
+	good := testMessage("end_turn", `[{"type":"text","text":"{\"ok\":true}"}]`, "null")
+	cut := testMessage("schema_enforcement_failed", `[{"type":"text","text":"{\"ok\":"}]`, "null")
+	empty := testMessage("schema_enforcement_failed", `[]`, "null")
+	tests := []struct {
+		Want         error
+		Replies      []string
+		WantText     string
+		WantRequests int
+	}{{ // Test 0: The second reply matches.
+		Replies: []string{cut, good}, WantText: `{"ok":true}`, WantRequests: 2,
+	}, { // Test 1: Neither reply matches, and no third request goes out.
+		Replies: []string{cut, empty, good}, Want: ErrSchema, WantRequests: 2,
+	}, { // Test 2: The second reply fails another way, which is the error.
+		Replies: []string{empty, testMessage("end_turn", `[]`, "null")}, Want: ErrEmpty, WantRequests: 2,
+	}}
+	for testNum, test := range tests {
+		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
+			t.Parallel()
+			next := make(chan string, len(test.Replies))
+			for _, reply := range test.Replies {
+				next <- reply
+			}
+			srv := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+				testReply(http.StatusOK, <-next)(w, r)
+			})
+			c := newTestClient(t, Options{}, srv.URL)
+			got, err := c.Complete(context.Background(), engine.Request{Prompt: "Draft one."})
+			if !errors.Is(err, test.Want) {
+				t.Fatalf("Complete() error = %v, want %v", err, test.Want)
+			}
+			if diff := cmp.Diff(test.WantText, got); diff != "" {
+				t.Errorf("reply mismatch (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(test.WantRequests, len(srv.Requests())); diff != "" {
+				t.Errorf("request count mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestCompleteLogsTimeout checks that a call that runs out of time logs its step.
+func TestCompleteLogsTimeout(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	log, err := logutil.New(&buf, "debug")
+	if err != nil {
+		t.Fatalf("logutil.New: %v", err)
+	}
+	c := newTestClient(t, Options{Timeout: 50 * time.Millisecond}, newTestServer(t, testHang()).URL)
+	ctx := logutil.WrapLogger(context.Background(), log)
+	_, err = c.Complete(ctx, engine.Request{Step: engine.StepScout, Prompt: "Look."})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Complete() error = %v, want %v", err, context.DeadlineExceeded)
+	}
+	for _, want := range []string{"model call timed out", `"step": "scout"`, `"model": "claude-opus-5-6"`} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("log lacks %q:\n%s", want, buf.String())
+		}
 	}
 }

@@ -326,3 +326,23 @@ func TestReset(t *testing.T) {
 		t.Errorf("World mismatch after Reset (-want +got):\n%s", diff)
 	}
 }
+
+// TestStepModel checks the step model list: empty by default, from the environment, and from
+// repeated flags that beat the environment.
+func TestStepModel(t *testing.T) {
+	Reset()
+	t.Cleanup(Reset)
+	clearEnv(t)
+	if diff := cmp.Diff([]string(nil), StepModel(), cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("default mismatch (-want +got):\n%s", diff)
+	}
+	t.Setenv("FERRY_STEP_MODEL", "scout=a, judge=b")
+	if diff := cmp.Diff([]string{"scout=a", "judge=b"}, StepModel()); diff != "" {
+		t.Errorf("environment mismatch (-want +got):\n%s", diff)
+	}
+	setFlag(t, &FlagStepModel, "gate=c")
+	setFlag(t, &FlagStepModel, "draft=d")
+	if diff := cmp.Diff([]string{"gate=c", "draft=d"}, StepModel()); diff != "" {
+		t.Errorf("flag mismatch (-want +got):\n%s", diff)
+	}
+}

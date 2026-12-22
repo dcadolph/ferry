@@ -12,16 +12,17 @@ import (
 
 // flags indexes every flag by key so lookups and resets can walk them.
 var flags = map[string]*pflag.Flag{
-	KeyAudience: &FlagAudience,
-	KeyWorld:    &FlagWorld,
-	KeyModel:    &FlagModel,
-	KeyEffort:   &FlagEffort,
-	KeyFile:     &FlagFile,
-	KeyJSON:     &FlagJSON,
-	KeyPretty:   &FlagPretty,
-	KeyShowWork: &FlagShowWork,
-	KeyTimeout:  &FlagTimeout,
-	KeyLogLevel: &FlagLogLevel,
+	KeyAudience:  &FlagAudience,
+	KeyWorld:     &FlagWorld,
+	KeyModel:     &FlagModel,
+	KeyStepModel: &FlagStepModel,
+	KeyEffort:    &FlagEffort,
+	KeyFile:      &FlagFile,
+	KeyJSON:      &FlagJSON,
+	KeyPretty:    &FlagPretty,
+	KeyShowWork:  &FlagShowWork,
+	KeyTimeout:   &FlagTimeout,
+	KeyLogLevel:  &FlagLogLevel,
 }
 
 // Reset puts every flag back to its default and marks it unset. Tests use it between command

@@ -23,12 +23,16 @@ var (
 	ErrUnavailable = errors.New("claude unavailable")
 	// ErrAPI means Claude rejected the request for another reason.
 	ErrAPI = errors.New("claude api error")
+	// ErrRetention means the model needs data retention that the account has turned off.
+	ErrRetention = errors.New("claude data retention required")
 	// ErrRequest means the request got no answer from Claude, e.g. the connection failed.
 	ErrRequest = errors.New("claude request failed")
 	// ErrRefused means Claude declined the request.
 	ErrRefused = errors.New("claude refused")
 	// ErrTruncated means the reply hit a token limit before it was complete.
 	ErrTruncated = errors.New("claude reply truncated")
+	// ErrSchema means Claude could not fit its reply to the schema, twice in a row.
+	ErrSchema = errors.New("claude reply never matched the schema")
 	// ErrEmpty means the reply held no text.
 	ErrEmpty = errors.New("claude reply empty")
 )

@@ -87,6 +87,7 @@ func rootCmd(newCompleter completerFactory, terminal terminalFunc) *cobra.Comman
 	f.AddFlag(&config.FlagAudience)
 	f.AddFlag(&config.FlagWorld)
 	f.AddFlag(&config.FlagModel)
+	f.AddFlag(&config.FlagStepModel)
 	f.AddFlag(&config.FlagEffort)
 	f.AddFlag(&config.FlagFile)
 	f.AddFlag(&config.FlagJSON)
