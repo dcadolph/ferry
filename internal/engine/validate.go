@@ -2,141 +2,272 @@ package engine
 
 import (
 	"fmt"
+	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/dcadolph/ferry/internal/util"
 )
 
 // Bounds on what a usable reply holds.
 const (
-	// lowestFit and highestFit bound the checker's fit score.
-	lowestFit, highestFit = 1, 5
-	// fewestSentences and mostSentences bound the final spoken analogy.
-	fewestSentences, mostSentences = 2, 3
-	// fewestMappings is the shortest usable mapping list.
-	fewestMappings = 2
+	// MaxWorlds is the most preferred worlds one run takes, and how many images it drafts from
+	// in a round.
+	MaxWorlds = 6
+	// fewestImages is the shortest usable list of scouted images.
+	fewestImages = 12
+	// mostMoves is the most moves a skeleton names.
+	mostMoves = 2
+	// fewestMappings and mostMappings bound the mapping list.
+	fewestMappings, mostMappings = 2, 4
 	// fewestLinks is the shortest usable causal chain.
 	fewestLinks = 2
+	// lineSentences and lineWords cap the one-liner.
+	lineSentences, lineWords = 2, 30
+	// spokenSentences and spokenWords cap the spoken version.
+	spokenSentences, spokenWords = 3, 60
 )
 
-// cleanSkeleton trims s, drops blank entries, and returns what is wrong with it, or "" when it
-// is usable.
-func cleanSkeleton(s *Skeleton) string {
-	s.Constraint = strings.TrimSpace(s.Constraint)
-	s.Tradeoff = strings.TrimSpace(s.Tradeoff)
-	s.CostOfInaction = strings.TrimSpace(s.CostOfInaction)
-	s.Decision = strings.TrimSpace(s.Decision)
-	s.Point = strings.TrimSpace(s.Point)
+// flaws holds what is wrong with a reply. A reply with a hard flaw cannot be used. One with
+// only soft flaws is worth a retry, and is used anyway when the retry is no better.
+type flaws struct {
+	// hard lists missing parts and broken rules.
+	hard []string
+	// soft lists limits the reply runs past.
+	soft []string
+}
+
+// none reports whether nothing is wrong.
+func (f flaws) none() bool {
+	return len(f.hard) == 0 && len(f.soft) == 0
+}
+
+// text returns every flaw in words the model can act on.
+func (f flaws) text() string {
+	return strings.Join(slices.Concat(f.hard, f.soft), "; ")
+}
+
+// require adds a hard flaw when the field called name is empty.
+func (f *flaws) require(name, value string) {
+	if value == "" {
+		f.hard = append(f.hard, name+" is empty")
+	}
+}
+
+// cleanSkeleton trims s, drops blank entries and unknown moves, and returns what is wrong with
+// it.
+func cleanSkeleton(s *Skeleton) flaws {
+	trimEach(&s.Constraint, &s.Tradeoff, &s.CostOfInaction, &s.Decision, &s.Point,
+		&s.Belief, &s.Turn, &s.Stakes)
 	s.Chain = trimAll(s.Chain)
 	players := make([]Player, 0, len(s.Players))
 	for _, p := range s.Players {
-		p.Name, p.Role = strings.TrimSpace(p.Name), strings.TrimSpace(p.Role)
+		trimEach(&p.Name, &p.Role)
 		if p.Name != "" {
 			players = append(players, p)
 		}
 	}
 	s.Players = players
+	moves := make([]Move, 0, mostMoves)
+	for _, m := range s.Moves {
+		if m.known() && !slices.Contains(moves, m) && len(moves) < mostMoves {
+			moves = append(moves, m)
+		}
+	}
+	s.Moves = moves
 
-	var problems []string
-	if s.Decision == "" {
-		problems = append(problems, "decision is empty")
-	}
-	if s.Point == "" {
-		problems = append(problems, "point is empty")
-	}
-	if s.CostOfInaction == "" {
-		problems = append(problems, "cost_of_inaction is empty")
+	var f flaws
+	f.require("decision", s.Decision)
+	f.require("point", s.Point)
+	f.require("cost_of_inaction", s.CostOfInaction)
+	f.require("belief", s.Belief)
+	f.require("turn", s.Turn)
+	f.require("stakes", s.Stakes)
+	if len(s.Moves) == 0 {
+		f.hard = append(f.hard, "moves needs one or two of the listed moves")
 	}
 	if len(s.Players) == 0 {
-		problems = append(problems, "players needs at least one entry with a name")
+		f.hard = append(f.hard, "players needs at least one entry with a name")
 	}
 	if len(s.Chain) < fewestLinks {
-		problems = append(problems,
+		f.hard = append(f.hard,
 			fmt.Sprintf("causal_chain needs at least %d links, got %d", fewestLinks, len(s.Chain)))
 	}
-	return strings.Join(problems, "; ")
+	return f
 }
 
-// cleanCandidate trims c, sets its world to world, and returns what is wrong with it, or ""
-// when it is usable.
-func cleanCandidate(c *Candidate, world string) string {
-	c.World = world
-	c.Spoken = strings.TrimSpace(c.Spoken)
-	c.DecisionLine = strings.TrimSpace(c.DecisionLine)
-	c.BreaksDown = strings.TrimSpace(c.BreaksDown)
+// cleanScouted trims s, drops incomplete images, and settles Keep: an image for each preferred
+// world first, then the scout's own picks, then the rest of the list in order, up to MaxWorlds
+// different positions. It returns what is wrong with s. A preferred world with no image is a
+// soft flaw.
+func cleanScouted(s *Scouted, preferred []string) flaws {
+	moved := make(map[int]int, len(s.Images))
+	images := make([]Image, 0, len(s.Images))
+	for i, img := range s.Images {
+		img.World = util.CollapseSpace(img.World)
+		trimEach(&img.Scene, &img.Mechanism)
+		if img.World == "" || img.Scene == "" || img.Mechanism == "" || !img.Move.known() {
+			continue
+		}
+		images = append(images, img)
+		moved[i+1] = len(images)
+	}
+	s.Images = images
+
+	picks := make([]int, 0, len(images))
+	for _, pos := range s.Keep {
+		if to, ok := moved[pos]; ok {
+			picks = append(picks, to)
+		}
+	}
+	for i := range images {
+		picks = append(picks, i+1)
+	}
+	var f flaws
+	var named []int
+	for _, w := range preferred {
+		at := slices.IndexFunc(picks, func(pos int) bool {
+			return worldKey(images[pos-1].World) == worldKey(w)
+		})
+		if at < 0 {
+			f.soft = append(f.soft, fmt.Sprintf("no image has the world %q, exactly as written", w))
+			continue
+		}
+		images[picks[at]-1].World = w
+		named = append(named, picks[at])
+	}
+	s.Keep = make([]int, 0, MaxWorlds)
+	for _, pos := range slices.Concat(named, picks) {
+		if len(s.Keep) < MaxWorlds && !slices.Contains(s.Keep, pos) {
+			s.Keep = append(s.Keep, pos)
+		}
+	}
+	if len(images) < fewestImages {
+		f.hard = append(f.hard, fmt.Sprintf("images needs twenty complete entries, got %d", len(images)))
+	}
+	return f
+}
+
+// cleanCandidate trims c, sets its world and move to those of the image it was drawn from, and
+// returns what is wrong with it.
+func cleanCandidate(c *Candidate, world string, move Move) flaws {
+	c.World, c.Move = world, move
+	trimEach(&c.OneLiner, &c.Spoken, &c.BreaksDown)
 	c.Mappings = cleanMappings(c.Mappings)
 
-	var problems []string
-	if c.Spoken == "" {
-		problems = append(problems, "spoken is empty")
+	var f flaws
+	f.require("one_liner", c.OneLiner)
+	f.require("spoken", c.Spoken)
+	f.require("breaks_down", c.BreaksDown)
+	f.checkLine("one_liner", c.OneLiner, lineSentences, lineWords)
+	f.checkLine("spoken", c.Spoken, spokenSentences, spokenWords)
+	switch n := len(c.Mappings); {
+	case n < fewestMappings:
+		f.hard = append(f.hard,
+			fmt.Sprintf("mappings needs at least %d complete entries, got %d", fewestMappings, n))
+	case n > mostMappings:
+		f.soft = append(f.soft,
+			fmt.Sprintf("mappings has %d entries, and the limit is %d", n, mostMappings))
 	}
-	if len(c.Mappings) < fewestMappings {
-		problems = append(problems, mappingsProblem(len(c.Mappings)))
-	}
-	if c.DecisionLine == "" {
-		problems = append(problems, "decision_line is empty")
-	}
-	if c.BreaksDown == "" {
-		problems = append(problems, "breaks_down is empty")
-	}
-	return strings.Join(problems, "; ")
+	return f
 }
 
-// cleanVerdict trims v and clamps its fit to the 1 to 5 scale. A verdict is always usable, so
-// it returns "".
-func cleanVerdict(v *Verdict) string {
-	v.Fit = min(max(v.Fit, lowestFit), highestFit)
-	v.Problems = trimAll(v.Problems)
-	v.Fix = strings.TrimSpace(v.Fix)
+// checkLine adds a hard flaw when text opens like a lesson, and a soft one for each limit it
+// runs past. Name is the field that holds text.
+func (f *flaws) checkLine(name, text string, sentences, words int) {
+	if o := teachingOpener(text); o != "" {
+		f.hard = append(f.hard, fmt.Sprintf("%s opens with %q, which sounds like a lesson", name, o))
+	}
+	if n := sentenceCount(text); n > sentences {
+		f.soft = append(f.soft,
+			fmt.Sprintf("%s has %d sentences, and the limit is %d", name, n, sentences))
+	}
+	if n := wordCount(text); n > words {
+		f.soft = append(f.soft, fmt.Sprintf("%s has %d words, and the limit is %d", name, n, words))
+	}
+}
+
+// teachingOpener returns the opener that makes text sound like a lesson, or "" when it starts
+// some other way. Case, spacing, and opening quotes do not matter.
+func teachingOpener(text string) string {
+	text = strings.ToLower(strings.ReplaceAll(util.CollapseSpace(text), "’", "'"))
+	text = strings.TrimLeft(text, openers+" ")
+	for _, o := range []string{
+		"imagine", "picture", "think of", "think about", "let's say", "suppose", "you know how",
+		"it's like when", "have you ever",
+	} {
+		rest, ok := strings.CutPrefix(text, o)
+		if next, _ := utf8.DecodeRuneInString(rest); ok && !unicode.IsLetter(next) {
+			return o
+		}
+	}
 	return ""
 }
 
-// cleanAnalogy trims a and sets its world to world.
-func cleanAnalogy(a *Analogy, world string) {
-	a.World = world
-	a.Spoken = strings.TrimSpace(a.Spoken)
-	a.BreaksDown = strings.TrimSpace(a.BreaksDown)
-	a.Mappings = cleanMappings(a.Mappings)
+// wordCount returns how many words text holds. A dash standing on its own is not a word.
+func wordCount(text string) int {
+	n := 0
+	for _, w := range strings.Fields(text) {
+		if strings.ContainsFunc(w, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) {
+			n++
+		}
+	}
+	return n
 }
 
-// analogyProblems returns the required parts a lacks and, separately, a note when its spoken
-// line does not run two or three sentences.
-func analogyProblems(a Analogy) (missing []string, length string) {
-	if a.Spoken == "" {
-		missing = append(missing, "spoken is empty")
+// cleanVerdict trims v, drops repeated failures, and returns what is wrong with it. A verdict
+// with no conclusion, or with a failure ferry does not know, cannot be used.
+func cleanVerdict(v *Verdict) flaws {
+	trimEach(&v.Conclusion, &v.Fix)
+	v.Problems = trimAll(v.Problems)
+	var f flaws
+	f.require("conclusion", v.Conclusion)
+	fails := make([]Fail, 0, len(v.Fails))
+	for _, x := range v.Fails {
+		switch {
+		case !x.known():
+			f.hard = append(f.hard, fmt.Sprintf("fails holds %q, which is not a listed failure", string(x)))
+		case !slices.Contains(fails, x):
+			fails = append(fails, x)
+		}
 	}
-	if len(a.Mappings) < fewestMappings {
-		missing = append(missing, mappingsProblem(len(a.Mappings)))
-	}
-	if a.BreaksDown == "" {
-		missing = append(missing, "breaks_down is empty")
-	}
-	if a.Spoken == "" {
-		return missing, ""
-	}
-	n := sentenceCount(a.Spoken)
-	if n >= fewestSentences && n <= mostSentences {
-		return missing, ""
-	}
-	if n == 1 {
-		return missing, "spoken has 1 sentence, and it needs two or three"
-	}
-	return missing, fmt.Sprintf("spoken has %d sentences, and it needs two or three", n)
+	v.Fails = fails
+	return f
 }
 
-// mappingsProblem describes a mapping list with only n complete entries.
-func mappingsProblem(n int) string {
-	return fmt.Sprintf("mappings needs at least %d complete entries, got %d", fewestMappings, n)
+// cleanRanking trims r and returns what is wrong with it. Its order has to name every one of
+// labels exactly once and nothing else.
+func cleanRanking(r *Ranking, labels []string) flaws {
+	r.Note = strings.TrimSpace(r.Note)
+	for i := range r.Order {
+		r.Order[i] = strings.ToUpper(strings.TrimSpace(r.Order[i]))
+	}
+	var f flaws
+	if !slices.Equal(slices.Sorted(slices.Values(r.Order)), slices.Sorted(slices.Values(labels))) {
+		f.hard = append(f.hard, fmt.Sprintf("order has to name each of %s exactly once, got %s",
+			strings.Join(labels, ", "), strings.Join(r.Order, ", ")))
+	}
+	return f
 }
 
 // cleanMappings returns ms trimmed, without any entry missing either side.
 func cleanMappings(ms []Mapping) []Mapping {
 	out := make([]Mapping, 0, len(ms))
 	for _, m := range ms {
-		m.Analogy, m.Real = strings.TrimSpace(m.Analogy), strings.TrimSpace(m.Real)
+		trimEach(&m.Analogy, &m.Real)
 		if m.Analogy != "" && m.Real != "" {
 			out = append(out, m)
 		}
 	}
 	return out
+}
+
+// trimEach trims every string it is given in place.
+func trimEach(fields ...*string) {
+	for _, s := range fields {
+		*s = strings.TrimSpace(*s)
+	}
 }
 
 // trimAll returns xs trimmed, without blank entries.

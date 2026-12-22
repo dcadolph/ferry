@@ -4,265 +4,314 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
-	"strings"
+
+	"github.com/dcadolph/ferry/internal/util"
 )
+
+const (
+	// rounds caps how many times a run scouts.
+	rounds = 2
+	// alphabet holds the labels for judged drafts. Two calls over the most drafts a run can
+	// pass, MaxWorlds in each round, use 24 of them.
+	alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+)
+
+// trial is what came of one kept image.
+type trial struct {
+	// image is the image the draft was written from.
+	image Image
+	// checked is the draft with its verdict.
+	checked Checked
+	// drafted reports whether a draft came back, so checked holds one.
+	drafted bool
+	// err is why the draft or its gate call failed, or nil.
+	err error
+}
+
+// line describes t for a later scout: the image, and what came of it.
+func (t trial) line() string {
+	about := t.image.World + ": " + util.CollapseSpace(t.image.Scene)
+	switch {
+	case t.err != nil:
+		return about + " No usable line came of it."
+	case t.checked.Verdict.Passed():
+		return about + " This one is already in use, so do not repeat it."
+	default:
+		return about + " Failed: " + util.CollapseSpace(t.checked.Verdict.Reason())
+	}
+}
 
 // pullSkeleton runs the skeleton step.
 func (r *run) pullSkeleton(ctx context.Context) (Skeleton, error) {
-	r.emit(Event{Step: StepSkeleton, Status: StatusStarted})
-	sk, err := ask(ctx, r, StepSkeleton, r.data(), cleanSkeleton)
+	ev := Event{Step: StepSkeleton}
+	r.started(ev)
+	sk, _, err := ask(ctx, r, StepSkeleton, r.data(), cleanSkeleton)
 	if err != nil {
-		r.emit(Event{Step: StepSkeleton, Status: StatusFailed, Detail: err.Error()})
+		r.failed(ev, err)
 		return Skeleton{}, err
 	}
-	r.emit(Event{Step: StepSkeleton, Status: StatusDone})
+	r.done(ev, "")
 	return sk, nil
 }
 
-// draftAndCheck runs drafting rounds until one keeps a candidate or the rounds or unused
-// fallback worlds run out, adding every checked candidate to res.
-func (r *run) draftAndCheck(ctx context.Context, res *Result) error {
-	cfg := r.e.cfg
-	used := map[string]bool{}
-	var dropped []string
-	worlds := roundOneWorlds(r.preferred, cfg.Worlds, cfg.MaxWorlds)
-	for round := 1; round <= cfg.Rounds && len(worlds) > 0; round++ {
-		for _, w := range worlds {
-			used[worldKey(w)] = true
+// search scouts, drafts, and gates until enough drafts have passed or the rounds run out,
+// adding what it finds to res. A second round that fails is only a note when the first one
+// already has a draft to offer.
+func (r *run) search(ctx context.Context, res *Result) error {
+	var tried []string
+	preferred := r.preferred
+	for round := 1; round <= rounds; round++ {
+		trials, err := r.runRound(ctx, round, preferred, tried, res)
+		for _, t := range trials {
+			if t.drafted {
+				res.Checked = append(res.Checked, t.checked)
+			}
+			tried = append(tried, t.line())
 		}
-		res.Rounds = round
-		checked, err := r.runRound(ctx, round, worlds, dropped)
-		res.Checked = append(res.Checked, checked...)
+		passed := len(passing(res.Checked))
 		if err != nil {
-			return err
-		}
-		if slices.ContainsFunc(checked, func(c Checked) bool { return c.Kept }) {
+			if ctx.Err() != nil || passed == 0 {
+				return err
+			}
+			res.Notes = append(res.Notes, "the second round of images failed: "+err.Error())
 			return nil
 		}
-		dropped = append(dropped, droppedReasons(checked, cfg.MinFit)...)
-		worlds = nextWorlds(cfg.FallbackWorlds, used, cfg.MaxWorlds)
+		if passed >= finalists {
+			return nil
+		}
+		preferred = nil
 	}
 	return nil
 }
 
-// runRound drafts one candidate per world, then checks each draft. It fails when every draft
-// or every check in the round fails.
-func (r *run) runRound(ctx context.Context, round int, worlds, dropped []string) ([]Checked, error) {
-	drafts, err := r.draftAll(ctx, round, worlds, dropped)
+// runRound scouts for images, then drafts from each kept one and gates the draft, all at once.
+// It returns what came of each image, in the scout's keep order. It fails when the scout fails
+// or when no image got as far as a verdict.
+func (r *run) runRound(ctx context.Context, round int, preferred, tried []string, res *Result) ([]trial, error) {
+	found, err := r.scout(ctx, round, preferred, tried, res)
 	if err != nil {
 		return nil, err
 	}
-	return r.checkAll(ctx, round, drafts)
-}
-
-// draftAll drafts one candidate per world at once and returns the drafts that succeeded, in
-// world order. A failed draft is skipped, unless every draft fails.
-func (r *run) draftAll(ctx context.Context, round int, worlds, dropped []string) ([]Candidate, error) {
-	drafts := make([]Candidate, len(worlds))
-	errs := make([]error, len(worlds))
-	each(ctx, len(worlds), r.e.cfg.Workers, func(i int) {
-		drafts[i], errs[i] = r.draft(ctx, round, worlds[i], dropped)
+	res.Scouted = append(res.Scouted, found)
+	trials := make([]trial, len(found.Keep))
+	each(ctx, len(trials), r.e.cfg.Workers, func(i int) {
+		trials[i] = r.try(ctx, round, i+1, found.Images[found.Keep[i]-1])
 	})
 	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("draft step: %w", err)
+		return slices.DeleteFunc(trials, func(t trial) bool { return !t.drafted }),
+			fmt.Errorf("draft step: %w", err)
 	}
-	var ok []Candidate
 	var failed []error
-	for i, err := range errs {
-		if err != nil {
-			failed = append(failed, fmt.Errorf("%s: %w", worlds[i], err))
-			continue
+	for _, t := range trials {
+		if t.err != nil {
+			failed = append(failed, fmt.Errorf("%s: %w", t.image.World, t.err))
 		}
-		ok = append(ok, drafts[i])
 	}
-	if len(ok) == 0 {
-		return nil, fmt.Errorf("every draft in round %d failed: %w", round, errors.Join(failed...))
+	if len(failed) == len(trials) {
+		return trials, fmt.Errorf("every draft in round %d failed: %w", round, errors.Join(failed...))
 	}
-	return ok, nil
+	return trials, nil
 }
 
-// draft runs the draft step for one world.
-func (r *run) draft(ctx context.Context, round int, world string, dropped []string) (Candidate, error) {
-	r.emit(Event{Step: StepDraft, Status: StatusStarted, World: world, Round: round})
+// scout runs the scout step. A preferred world it never found an image for becomes a note.
+func (r *run) scout(ctx context.Context, round int, preferred, tried []string, res *Result) (Scouted, error) {
+	ev := Event{Step: StepScout, Round: round}
+	r.started(ev)
 	data := r.data()
-	data.World, data.Dropped = world, dropped
-	c, err := ask(ctx, r, StepDraft, data, func(c *Candidate) string {
-		return cleanCandidate(c, world)
+	data.Preferred, data.Tried = preferred, tried
+	found, soft, err := ask(ctx, r, StepScout, data, func(s *Scouted) flaws {
+		return cleanScouted(s, preferred)
 	})
 	if err != nil {
-		r.emit(Event{
-			Step: StepDraft, Status: StatusFailed, World: world, Round: round, Detail: err.Error(),
-		})
-		return Candidate{}, err
+		r.failed(ev, err)
+		return Scouted{}, err
 	}
-	r.emit(Event{Step: StepDraft, Status: StatusDone, World: world, Round: round})
-	return c, nil
+	if soft != "" {
+		res.Notes = append(res.Notes, "the scout missed a world you asked for: "+soft)
+	}
+	r.done(ev, "")
+	return found, nil
 }
 
-// checkAll checks every draft at once and returns the results in draft order. A failed check
-// leaves its candidate unkept, unless every check fails.
-func (r *run) checkAll(ctx context.Context, round int, drafts []Candidate) ([]Checked, error) {
-	checked := make([]Checked, len(drafts))
-	errs := make([]error, len(drafts))
-	each(ctx, len(drafts), r.e.cfg.Workers, func(i int) {
-		checked[i], errs[i] = r.check(ctx, StepCheck, round, drafts[i])
+// try drafts a comparison from img and gates it.
+func (r *run) try(ctx context.Context, round, item int, img Image) trial {
+	t := trial{image: img}
+	ev := Event{Step: StepDraft, World: img.World, Round: round, Item: item}
+	r.started(ev)
+	data := r.data()
+	data.Image = img
+	c, _, err := ask(ctx, r, StepDraft, data, func(c *Candidate) flaws {
+		return cleanCandidate(c, img.World, img.Move)
 	})
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("check step: %w", err)
+	if err != nil {
+		r.failed(ev, err)
+		t.err = err
+		return t
 	}
-	if !slices.Contains(errs, nil) {
-		failed := make([]error, len(errs))
-		for i, err := range errs {
-			failed[i] = fmt.Errorf("%s: %w", drafts[i].World, err)
-		}
-		err := errors.Join(failed...)
-		return checked, fmt.Errorf("every check in round %d failed: %w", round, err)
-	}
-	return checked, nil
+	r.done(ev, "")
+	t.drafted = true
+	t.checked, t.err = r.gate(ctx, StepGate, round, item, c)
+	return t
 }
 
-// check runs a check of one candidate, which the checker sees on its own. Step is StepCheck
-// for a draft and StepRecheck for the polished analogy. A check that fails leaves the fit at
-// zero and names the failure as the only problem.
-func (r *run) check(ctx context.Context, step Step, round int, c Candidate) (Checked, error) {
+// gate decides whether c is safe to say. Step is StepGate for a draft and StepRecheck for a
+// sharpened comparison. A call that fails leaves the conclusion empty and names the failure as
+// the only problem.
+func (r *run) gate(ctx context.Context, step Step, round, item int, c Candidate) (Checked, error) {
 	out := Checked{Candidate: c, Round: round}
-	r.emit(Event{Step: step, Status: StatusStarted, World: c.World, Round: round})
+	ev := Event{Step: step, World: c.World, Round: round, Item: item}
+	r.started(ev)
 	data := r.data()
 	data.Candidate = c
-	v, err := ask(ctx, r, step, data, cleanVerdict)
+	v, _, err := ask(ctx, r, step, data, cleanVerdict)
 	if err != nil {
 		out.Verdict.Problems = []string{"no verdict: " + err.Error()}
-		r.emit(Event{
-			Step: step, Status: StatusFailed, World: c.World, Round: round, Detail: err.Error(),
-		})
+		r.failed(ev, err)
 		return out, err
 	}
 	out.Verdict = v
-	out.Kept = keeps(v, r.e.cfg.MinFit)
-	status := StatusDropped
-	if out.Kept {
-		status = StatusKept
+	ev.Status, ev.Detail = StatusKept, ""
+	if !v.Passed() {
+		ev.Status, ev.Detail = StatusDropped, v.Reason()
 	}
-	r.emit(Event{
-		Step: step, Status: status, World: c.World, Round: round, Fit: v.Fit,
-		Detail: firstProblem(v, r.e.cfg.MinFit),
-	})
+	r.emit(ev)
 	return out, nil
 }
 
-// keeps reports whether v passes the keep rule: the same shape, a familiar world, a pointer at
-// the decision, and a fit of at least minFit.
-func keeps(v Verdict, minFit int) bool {
-	return v.SameShape && v.FamiliarWorld && v.PointsAtDecision && v.Fit >= minFit
-}
-
-// finish runs the final step on the winning candidate, then checks the polished text the way
-// the drafts were checked, and fills in res.Analogy, res.Recheck, and res.Note. The polished
-// text is the result only when it passes that check. When the polish fails, the re-check call
-// fails, or the polished text does not pass, the result is the winning draft as it was
-// checked, and the note says which happened. Only a context that is done ends in an error.
-func (r *run) finish(ctx context.Context, win Checked, res *Result) error {
-	world := win.Candidate.World
-	r.emit(Event{Step: StepFinal, Status: StatusStarted, World: world})
-	polished, note, err := r.polish(ctx, win)
-	if err != nil {
-		r.emit(Event{Step: StepFinal, Status: StatusFailed, World: world, Detail: err.Error()})
-		if ctx.Err() != nil {
-			return err
+// judgeAll ranks the survivors, which index res.Checked, in two calls at once. The second call
+// sees them in the opposite order under fresh letters, so neither a place in the list nor a
+// letter helps a draft twice. A call that fails is a note, and pick works with what is left.
+// Only a context that is done ends in an error.
+func (r *run) judgeAll(ctx context.Context, survivors []int, res *Result) error {
+	const calls = 2
+	judged := make([]Judged, calls)
+	errs := make([]error, calls)
+	each(ctx, calls, r.e.cfg.Workers, func(i int) {
+		order := slices.Clone(survivors)
+		if i == 1 {
+			slices.Reverse(order)
 		}
-		res.Analogy = draftAnalogy(win.Candidate)
-		res.Note = "polish failed, this is the checked draft: " + err.Error()
-		return nil
+		judged[i], errs[i] = r.judge(ctx, i+1, i*len(survivors), order, res.Checked)
+	})
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("judge step: %w", err)
 	}
-	r.emit(Event{Step: StepFinal, Status: StatusDone, World: world, Detail: note})
-	recheck, err := r.check(ctx, StepRecheck, win.Round, polishedCandidate(polished, win.Candidate))
-	if err != nil && ctx.Err() != nil {
-		return err
+	for i, err := range errs {
+		if err == nil {
+			res.Judged = append(res.Judged, judged[i])
+		}
 	}
-	res.Recheck = &recheck
-	switch {
-	case err != nil:
-		res.Analogy = draftAnalogy(win.Candidate)
-		res.Note = "the check of the polished analogy failed, this is the checked draft: " +
-			err.Error()
-	case !recheck.Kept:
-		res.Analogy = draftAnalogy(win.Candidate)
-		res.Note = "the polished analogy did not pass its check, this is the checked draft: " +
-			firstProblem(recheck.Verdict, r.e.cfg.MinFit)
-	default:
-		res.Analogy, res.Note = polished, note
+	switch err := errors.Join(errs...); len(res.Judged) {
+	case 0:
+		res.Notes = append(res.Notes,
+			"both rankings failed, so these are in the order the images were found: "+err.Error())
+	case 1:
+		res.Notes = append(res.Notes, "one of the two rankings failed, so the other decided: "+err.Error())
 	}
 	return nil
 }
 
-// draftAnalogy returns the checked draft c as a final analogy, word for word.
-func draftAnalogy(c Candidate) Analogy {
-	return Analogy{World: c.World, Spoken: c.Spoken, Mappings: c.Mappings, BreaksDown: c.BreaksDown}
-}
-
-// polishedCandidate returns the polished analogy a in the shape the check step judges. The
-// final step writes no decision line, so the one from the draft it polished stands in.
-func polishedCandidate(a Analogy, draft Candidate) Candidate {
-	return Candidate{
-		World:        a.World,
-		Spoken:       a.Spoken,
-		DecisionLine: draft.DecisionLine,
-		Mappings:     a.Mappings,
-		BreaksDown:   a.BreaksDown,
-	}
-}
-
-// polish asks for the final analogy and validates it, with one corrective retry that names
-// any problem. A reply with nothing missing and the wrong sentence count is usable: polish
-// asks once more for the right length, and when that retry is no better, or the retry call
-// itself fails, it keeps the usable reply and returns a note saying so. A required part still
-// missing after the retry is ErrIncomplete, and a reply that never decodes is ErrBadReply.
-func (r *run) polish(ctx context.Context, win Checked) (Analogy, string, error) {
+// judge runs one judge call over the drafts that order indexes in checked. Their labels are
+// letters, starting from the one at offset first in the alphabet.
+func (r *run) judge(ctx context.Context, item, first int, order []int, checked []Checked) (Judged, error) {
+	ev := Event{Step: StepJudge, Item: item}
+	r.started(ev)
 	data := r.data()
-	data.Candidate, data.Verdict = win.Candidate, win.Verdict
-	var (
-		usable  Analogy
-		note    string
-		missing []string
-	)
-	found, decoded := false, false
-	for range attempts {
-		var a Analogy
-		problem, err := r.send(ctx, StepFinal, data, &a)
-		if err != nil {
-			if found && ctx.Err() == nil {
-				break
-			}
-			return Analogy{}, "", err
-		}
-		if problem != "" {
-			data.Problem = problem
-			continue
-		}
-		cleanAnalogy(&a, win.Candidate.World)
-		var length string
-		missing, length = analogyProblems(a)
-		if len(missing) == 0 && length == "" {
-			return a, "", nil
-		}
-		decoded = true
-		problems := slices.Clone(missing)
-		if length != "" {
-			problems = append(problems, length)
-		}
-		if len(missing) == 0 {
-			usable, note, found = a, "kept as is: "+length, true
-		}
-		data.Problem = strings.Join(problems, "; ")
+	labels := make([]string, len(order))
+	places := make(map[string]Place, len(order))
+	for i, draft := range order {
+		c := checked[draft].Candidate
+		labels[i] = alphabet[first+i : first+i+1]
+		places[labels[i]] = Place{Label: labels[i], World: c.World, Draft: draft}
+		data.Entries = append(data.Entries, entry{Label: labels[i], OneLiner: c.OneLiner, Spoken: c.Spoken})
 	}
+	ranking, _, err := ask(ctx, r, StepJudge, data, func(k *Ranking) flaws {
+		return cleanRanking(k, labels)
+	})
+	if err != nil {
+		r.failed(ev, err)
+		return Judged{}, err
+	}
+	out := Judged{Note: ranking.Note}
+	for _, label := range ranking.Order {
+		out.Order = append(out.Order, places[label])
+	}
+	r.done(ev, "")
+	return out, nil
+}
+
+// finish sharpens the picked drafts, which index res.Checked, all at once, and fills in
+// res.Finalists in the order picked. Only a context that is done ends in an error.
+func (r *run) finish(ctx context.Context, picked []int, res *Result) error {
+	out := make([]Finalist, len(picked))
+	each(ctx, len(picked), r.e.cfg.Workers, func(i int) {
+		out[i] = r.sharpen(ctx, i+1, res.Checked[picked[i]])
+	})
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("sharpen step: %w", err)
+	}
+	res.Finalists = out
+	return nil
+}
+
+// sharpen cuts draft to its strongest wording and gates the result. The sharpened text is the
+// finalist only when it passes. When sharpening fails, the recheck call fails, or the sharpened
+// text does not pass, the finalist is the draft, and its note says which happened. Text that
+// comes back unchanged has already passed, so it is not gated again.
+func (r *run) sharpen(ctx context.Context, item int, draft Checked) Finalist {
+	c := draft.Candidate
+	out := Finalist{Candidate: c, Verdict: draft.Verdict}
+	ev := Event{Step: StepSharpen, World: c.World, Item: item}
+	r.started(ev)
+	data := r.data()
+	data.Candidate, data.Verdict = c, draft.Verdict
+	sharp, soft, err := ask(ctx, r, StepSharpen, data, func(s *Candidate) flaws {
+		return cleanCandidate(s, c.World, c.Move)
+	})
+	if err != nil {
+		r.failed(ev, err)
+		out.Note = "sharpening failed, so this is the draft that passed: " + err.Error()
+		return out
+	}
+	r.done(ev, soft)
+	if soft != "" {
+		soft = "kept as is: " + soft
+	}
+	if reflect.DeepEqual(sharp, c) {
+		out.Note = soft
+		return out
+	}
+	recheck, err := r.gate(ctx, StepRecheck, draft.Round, item, sharp)
+	out.Sharpened = &recheck
 	switch {
-	case found:
-		return usable, note, nil
-	case decoded:
-		return Analogy{}, "", fmt.Errorf("%w: final step: %s",
-			ErrIncomplete, strings.Join(missing, "; "))
+	case err != nil:
+		out.Note = "the check of the sharpened text failed, so this is the draft that passed: " +
+			err.Error()
+	case !recheck.Verdict.Passed():
+		out.Note = "the sharpened text did not pass its check, so this is the draft that passed: " +
+			recheck.Verdict.Reason()
 	default:
-		return Analogy{}, "", fmt.Errorf("%w: final step: %s", ErrBadReply, data.Problem)
+		out.Candidate, out.Verdict, out.Note = sharp, recheck.Verdict, soft
 	}
+	return out
+}
+
+// started reports that the call ev describes began.
+func (r *run) started(ev Event) {
+	ev.Status = StatusStarted
+	r.emit(ev)
+}
+
+// done reports that the call ev describes finished, with detail when there is something to say.
+func (r *run) done(ev Event, detail string) {
+	ev.Status, ev.Detail = StatusDone, detail
+	r.emit(ev)
+}
+
+// failed reports that the call ev describes ended in err.
+func (r *run) failed(ev Event, err error) {
+	ev.Status, ev.Detail = StatusFailed, err.Error()
+	r.emit(ev)
 }

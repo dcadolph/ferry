@@ -14,10 +14,9 @@ const DefaultAudience = "smart listeners who do not know the details"
 // reservedTag matches the opening or closing form of a tag the prompts use to mark where the
 // speaker's text and the work of earlier steps begin and end.
 var reservedTag = regexp.MustCompile(
-	`(?i)<\s*/?\s*(summary|audience|world|skeleton|analogy|check|dropped)\s*>`)
+	`(?i)<\s*/?\s*(summary|audience|world|skeleton|analogy|image|tried|finalists|failed)\s*>`)
 
-// Engine runs the four steps, skeleton, draft, check, and final, then checks the final text
-// once more.
+// Engine finds comparisons for a situation, gates them, ranks them, and sharpens the best.
 type Engine struct {
 	// completer sends each step's request to the model.
 	completer Completer
@@ -27,14 +26,7 @@ type Engine struct {
 
 // DefaultConfig returns the engine's default settings.
 func DefaultConfig() Config {
-	return Config{
-		Worlds:         []string{"cars", "kitchens", "construction", "sports"},
-		FallbackWorlds: []string{"home plumbing", "gardening", "air travel", "household budgets"},
-		MaxWorlds:      6,
-		Rounds:         2,
-		Workers:        4,
-		MinFit:         3,
-	}
+	return Config{Workers: 6}
 }
 
 // New returns an Engine with the default settings. It panics when c is nil.
@@ -42,63 +34,82 @@ func New(c Completer) *Engine {
 	return NewWithConfig(c, DefaultConfig())
 }
 
-// NewWithConfig returns an Engine with the given settings. Empty world lists and numbers below
-// one take their values from DefaultConfig. It panics when c is nil.
+// NewWithConfig returns an Engine with the given settings. Workers below one takes its value
+// from DefaultConfig. It panics when c is nil.
 func NewWithConfig(c Completer, cfg Config) *Engine {
 	if f, ok := c.(CompleterFunc); c == nil || (ok && f == nil) {
 		panic("engine.NewWithConfig: Completer required")
 	}
-	def := DefaultConfig()
-	if len(cfg.Worlds) == 0 {
-		cfg.Worlds = def.Worlds
+	if cfg.Workers < 1 {
+		cfg.Workers = DefaultConfig().Workers
 	}
-	if len(cfg.FallbackWorlds) == 0 {
-		cfg.FallbackWorlds = def.FallbackWorlds
-	}
-	cfg.MaxWorlds = orDefault(cfg.MaxWorlds, def.MaxWorlds)
-	cfg.Rounds = orDefault(cfg.Rounds, def.Rounds)
-	cfg.Workers = orDefault(cfg.Workers, def.Workers)
-	cfg.MinFit = orDefault(cfg.MinFit, def.MinFit)
 	return &Engine{completer: c, cfg: cfg}
 }
 
-// orDefault returns n, or def when n is below one.
-func orDefault(n, def int) int {
-	if n < 1 {
-		return def
-	}
-	return n
-}
-
-// Run turns in into a checked analogy. It pulls the skeleton out of the summary, drafts
-// candidates from several worlds at once, checks each one against the skeleton on its own,
-// picks the winner in code, polishes the winner for speaking, and checks the polished text.
-// Every analogy Run returns has passed the check: when the polish fails, or the polished text
-// does not pass, the result is the winning draft as it was checked, and Result.Note says so.
-// Once the skeleton step has passed, Run returns the work done so far along with any error, so
-// a caller can still show the candidates behind ErrNoFit.
+// Run turns in into up to three comparisons to say out loud, best first. It pulls the skeleton
+// out of the summary, scouts for images from very different parts of life, drafts a comparison
+// from each of the best six, and gates each draft on its own. With fewer than three through the
+// gate it scouts once more. Two judge calls rank what passed, code picks the finalists, and each
+// one is sharpened and gated again.
+//
+// Every comparison Run returns has passed the gate: when sharpening fails, or the sharpened text
+// does not pass, the finalist is the draft that did, and its note says so. Once the skeleton
+// step has passed, Run returns the work done so far along with any error, so a caller can still
+// show the drafts behind ErrNoFit.
 func (e *Engine) Run(ctx context.Context, in Input) (Result, error) {
 	r, err := e.start(in)
 	if err != nil {
 		return Result{}, err
 	}
-	sk, err := r.pullSkeleton(ctx)
-	if err != nil {
+	if r.skeleton, err = r.pullSkeleton(ctx); err != nil {
 		return Result{}, err
 	}
+	res := Result{Skeleton: r.skeleton}
+	if err = r.search(ctx, &res); err != nil {
+		return res, err
+	}
+	survivors := passing(res.Checked)
+	switch len(survivors) {
+	case 0:
+		return res, noFit(res.Checked)
+	case 1:
+		res.Notes = append(res.Notes, "only one draft passed the check, so there are no others to show")
+	default:
+		if len(survivors) < finalists {
+			res.Notes = append(res.Notes,
+				fmt.Sprintf("only %d drafts passed the check, so there are fewer to show", len(survivors)))
+		}
+		if err = r.judgeAll(ctx, survivors, &res); err != nil {
+			return res, err
+		}
+	}
+	err = r.finish(ctx, pick(res.Checked, res.Judged, r.preferred), &res)
+	return res, err
+}
+
+// Skeleton runs only the skeleton step on in.
+func (e *Engine) Skeleton(ctx context.Context, in Input) (Skeleton, error) {
+	r, err := e.start(in)
+	if err != nil {
+		return Skeleton{}, err
+	}
+	return r.pullSkeleton(ctx)
+}
+
+// Gate runs only the gate on c, for the situation that in describes and sk was pulled from.
+func (e *Engine) Gate(ctx context.Context, in Input, sk Skeleton, c Candidate) (Verdict, error) {
+	r, err := e.start(in)
+	if err != nil {
+		return Verdict{}, err
+	}
 	r.skeleton = sk
-	res := Result{Skeleton: sk}
-	if err = r.draftAndCheck(ctx, &res); err != nil {
-		return res, err
-	}
-	win := pick(res.Checked, r.preferred)
-	if win < 0 {
-		return res, noFit(res.Checked, e.cfg.MinFit)
-	}
-	if err = r.finish(ctx, res.Checked[win], &res); err != nil {
-		return res, err
-	}
-	return res, nil
+	checked, err := r.gate(ctx, StepGate, 1, 1, c)
+	return checked.Verdict, err
+}
+
+// SystemPrompt returns the standing instructions every request carries.
+func SystemPrompt() (string, error) {
+	return render(systemTemplate, promptData{})
 }
 
 // start validates in and returns the state for one run. It rejects a summary, audience, or
@@ -124,7 +135,7 @@ func (e *Engine) start(in Input) (*run, error) {
 	if audience == "" {
 		audience = DefaultAudience
 	}
-	system, err := render(systemTemplate, promptData{})
+	system, err := SystemPrompt()
 	if err != nil {
 		return nil, err
 	}

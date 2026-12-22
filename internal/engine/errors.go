@@ -10,9 +10,6 @@ var (
 	ErrBadReply = errors.New("bad model reply")
 	// ErrNoFit means no drafted analogy held up when it was checked.
 	ErrNoFit = errors.New("no analogy fit")
-	// ErrIncomplete means the final analogy still lacked a required part after one corrective
-	// retry.
-	ErrIncomplete = errors.New("incomplete analogy")
 	// ErrModelCall means a call to the model failed.
 	ErrModelCall = errors.New("model call")
 	// ErrRender means a prompt template could not be rendered.

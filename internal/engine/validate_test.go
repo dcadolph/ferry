@@ -2,6 +2,8 @@ package engine
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -11,52 +13,41 @@ import (
 // TestCleanSkeleton checks how a skeleton reply is tidied and judged.
 func TestCleanSkeleton(t *testing.T) {
 	t.Parallel()
-	messy := Skeleton{
-		Players: []Player{
-			{Name: "  the team ", Role: " patches the pipeline by hand "},
-			{Name: "  ", Role: "nobody"},
-			{Name: " leadership", Role: " decides where the time goes"},
-		},
-		Constraint:     " two engineers and a fixed release date ",
-		Tradeoff:       " patching keeps releases moving now, and a rebuild costs a sprint ",
-		CostOfInaction: " the breaks come more often until a release fails outright ",
-		Decision:       " fund a rebuild of the pipeline or keep patching ",
-		Point:          " the cheap fix has become the expensive one ",
-		Chain: []string{
-			" the pipeline breaks", "", "the team patches it ", " ", "the patches pile up",
-		},
-	}
-	oneLink := Skeleton{
-		Players:        []Player{{Name: "the team"}},
-		CostOfInaction: "the breaks come more often",
-		Decision:       "rebuild or keep patching",
-		Point:          "the cheap fix is the expensive one",
-		Chain:          []string{"the pipeline breaks"},
-	}
+	messy := testSkeleton()
+	messy.Players = append([]Player{{Name: "  ", Role: "nobody"}}, messy.Players...)
+	messy.Players[1].Name = "  " + messy.Players[1].Name + " "
+	messy.Turn = " " + messy.Turn + "\n"
+	messy.Chain = append([]string{" "}, messy.Chain...)
+	messy.Moves = []Move{MoveTrap, "sermon", MoveTrap, MoveSmallAsk, MoveBind}
+	oneLink := testSkeleton()
+	oneLink.Chain = oneLink.Chain[:1]
 	tests := []struct {
 		In          Skeleton
 		WantResult  Skeleton
 		WantProblem string
-	}{{ // Test 0: A messy but usable skeleton is trimmed, and blank entries are dropped.
-		In: messy, WantResult: testSkeleton(), WantProblem: "",
+	}{{ // Test 0: A messy but usable skeleton is trimmed, and its moves are cut to two known ones.
+		In: messy, WantResult: testSkeleton(),
 	}, { // Test 1: An empty skeleton names every missing part.
-		In:         Skeleton{},
-		WantResult: Skeleton{},
+		In: Skeleton{}, WantResult: Skeleton{},
 		WantProblem: "decision is empty; point is empty; cost_of_inaction is empty; " +
+			"belief is empty; turn is empty; stakes is empty; " +
+			"moves needs one or two of the listed moves; " +
 			"players needs at least one entry with a name; " +
 			"causal_chain needs at least 2 links, got 0",
 	}, { // Test 2: A one-link chain is not enough.
-		In:          oneLink,
-		WantResult:  oneLink,
+		In: oneLink, WantResult: oneLink,
 		WantProblem: "causal_chain needs at least 2 links, got 1",
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
 			t.Parallel()
 			got := test.In
-			problem := cleanSkeleton(&got)
-			if diff := cmp.Diff(test.WantProblem, problem); diff != "" {
+			f := cleanSkeleton(&got)
+			if diff := cmp.Diff(test.WantProblem, f.text()); diff != "" {
 				t.Errorf("problem mismatch (-want +got):\n%s", diff)
+			}
+			if len(f.soft) > 0 {
+				t.Errorf("soft flaws %q, want none", f.soft)
 			}
 			if diff := cmp.Diff(test.WantResult, got, cmpopts.EquateEmpty()); diff != "" {
 				t.Errorf("skeleton mismatch (-want +got):\n%s", diff)
@@ -65,144 +56,239 @@ func TestCleanSkeleton(t *testing.T) {
 	}
 }
 
-// TestCleanCandidate checks how a draft reply is tidied and judged.
-func TestCleanCandidate(t *testing.T) {
+// TestCleanScouted checks how scouted images are tidied and which ones are kept.
+func TestCleanScouted(t *testing.T) {
 	t.Parallel()
-	good := testCandidate()
-	good.World = "cars"
-	messy := testCandidate()
-	messy.Spoken = "  " + messy.Spoken + "\n"
-	messy.Mappings = append([]Mapping{{Analogy: "half", Real: " "}}, messy.Mappings...)
-	messy.DecisionLine = " fix the leak "
+	blankSecond := testScouted()
+	blankSecond.Images[1].Mechanism = " "
+	blankSecond.Keep = []int{3, 2, 4}
+	badMove := testScouted()
+	badMove.Images[0].Move = "sermon"
+	short := testScouted()
+	short.Images = short.Images[:11]
 	tests := []struct {
-		In          Candidate
-		World       string
-		WantResult  Candidate
-		WantProblem string
-	}{{ // Test 0: A usable draft takes the requested world and is trimmed.
-		In: messy, World: "cars", WantResult: good, WantProblem: "",
-	}, { // Test 1: An empty draft names every missing part.
-		In:         Candidate{World: "boats"},
-		World:      "cars",
-		WantResult: Candidate{World: "cars"},
-		WantProblem: "spoken is empty; mappings needs at least 2 complete entries, got 0; " +
-			"decision_line is empty; breaks_down is empty",
+		In         Scouted
+		Preferred  []string
+		WantKeep   []int
+		WantImages int
+		WantHard   []string
+		WantSoft   []string
+	}{{ // Test 0: Six good picks stay as given.
+		In: testScouted(6, 5, 4, 3, 2, 1), WantKeep: []int{6, 5, 4, 3, 2, 1}, WantImages: 20,
+	}, { // Test 1: Repeats and positions off the list go, and the list fills the rest in order.
+		In: testScouted(9, 9, 0, 21, -1, 2), WantKeep: []int{9, 2, 1, 3, 4, 5}, WantImages: 20,
+	}, { // Test 2: More than six picks are cut.
+		In: testScouted(1, 2, 3, 4, 5, 6, 7), WantKeep: []int{1, 2, 3, 4, 5, 6}, WantImages: 20,
+	}, { // Test 3: An incomplete image goes, and the picks after it still point at their images.
+		In: blankSecond, WantKeep: []int{2, 3, 1, 4, 5, 6}, WantImages: 19,
+	}, { // Test 4: An image with an unknown move goes.
+		In: badMove, WantKeep: []int{1, 2, 3, 4, 5, 6}, WantImages: 19,
+	}, { // Test 5: Preferred worlds are kept first, even when the scout did not pick them.
+		In: testScouted(1, 2, 3, 4, 5, 6), Preferred: []string{"WORLD12", "world3"},
+		WantKeep: []int{12, 3, 1, 2, 4, 5}, WantImages: 20,
+	}, { // Test 6: A preferred world with no image is a soft flaw.
+		In: testScouted(1, 2, 3, 4, 5, 6), Preferred: []string{"boats"},
+		WantKeep: []int{1, 2, 3, 4, 5, 6}, WantImages: 20,
+		WantSoft: []string{`no image has the world "boats", exactly as written`},
+	}, { // Test 7: Too few images is a hard flaw.
+		In: short, WantKeep: []int{1, 2, 3, 4, 5, 6}, WantImages: 11,
+		WantHard: []string{"images needs twenty complete entries, got 11"},
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
 			t.Parallel()
 			got := test.In
-			problem := cleanCandidate(&got, test.World)
-			if diff := cmp.Diff(test.WantProblem, problem); diff != "" {
-				t.Errorf("problem mismatch (-want +got):\n%s", diff)
+			f := cleanScouted(&got, test.Preferred)
+			empty := cmpopts.EquateEmpty()
+			if diff := cmp.Diff(test.WantKeep, got.Keep); diff != "" {
+				t.Errorf("keep mismatch (-want +got):\n%s", diff)
 			}
-			if diff := cmp.Diff(test.WantResult, got, cmpopts.EquateEmpty()); diff != "" {
-				t.Errorf("candidate mismatch (-want +got):\n%s", diff)
+			if diff := cmp.Diff(test.WantImages, len(got.Images)); diff != "" {
+				t.Errorf("image count mismatch (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(test.WantHard, f.hard, empty); diff != "" {
+				t.Errorf("hard mismatch (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(test.WantSoft, f.soft, empty); diff != "" {
+				t.Errorf("soft mismatch (-want +got):\n%s", diff)
+			}
+			for i, w := range test.Preferred {
+				if i < len(got.Keep) && len(test.WantSoft) == 0 && got.Images[got.Keep[i]-1].World != w {
+					t.Errorf("world %q was not renamed to %q", got.Images[got.Keep[i]-1].World, w)
+				}
 			}
 		})
 	}
 }
 
-// TestCleanVerdict checks that a verdict's fit is clamped and its text trimmed.
+// TestCleanCandidate checks how a draft or a sharpened text is tidied and judged.
+func TestCleanCandidate(t *testing.T) {
+	t.Parallel()
+	words := func(n int) string { return strings.TrimSpace(strings.Repeat("word ", n)) + "." }
+	edit := func(fn func(*Candidate)) Candidate {
+		c := testCandidate("sea")
+		c.Mappings = slices.Clone(c.Mappings)
+		fn(&c)
+		return c
+	}
+	tests := []struct {
+		In       Candidate
+		WantHard []string
+		WantSoft []string
+	}{{ // Test 0: A usable draft.
+		In: testCandidate("sea"),
+	}, { // Test 1: Exactly at every limit.
+		In: edit(func(c *Candidate) {
+			c.OneLiner, c.Spoken = words(30), words(60)
+			c.Mappings = append(c.Mappings, c.Mappings...)
+		}),
+	}, { // Test 2: One word past each word limit.
+		In: edit(func(c *Candidate) { c.OneLiner, c.Spoken = words(31), words(61) }),
+		WantSoft: []string{
+			"one_liner has 31 words, and the limit is 30", "spoken has 61 words, and the limit is 60",
+		},
+	}, { // Test 3: One sentence past each sentence limit.
+		In: edit(func(c *Candidate) { c.OneLiner, c.Spoken = "One. Two. Three.", "One. Two. Three. Four." }),
+		WantSoft: []string{
+			"one_liner has 3 sentences, and the limit is 2",
+			"spoken has 4 sentences, and the limit is 3",
+		},
+	}, { // Test 4: Five mappings are too many, and a half one does not count.
+		In: edit(func(c *Candidate) {
+			c.Mappings = append(append(c.Mappings, c.Mappings...), c.Mappings[0], Mapping{Real: "x"})
+		}),
+		WantSoft: []string{"mappings has 5 entries, and the limit is 4"},
+	}, { // Test 5: Everything missing.
+		In: Candidate{},
+		WantHard: []string{
+			"one_liner is empty", "spoken is empty", "breaks_down is empty",
+			"mappings needs at least 2 complete entries, got 0",
+		},
+	}, { // Test 6: A lesson opener in either line is a hard flaw.
+		In: edit(func(c *Candidate) { c.Spoken = "Imagine a boat. It sinks." }),
+		WantHard: []string{
+			`spoken opens with "imagine", which sounds like a lesson`,
+		},
+	}}
+	for testNum, test := range tests {
+		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
+			t.Parallel()
+			got := test.In
+			f := cleanCandidate(&got, "crime", MoveBind)
+			empty := cmpopts.EquateEmpty()
+			if diff := cmp.Diff(test.WantHard, f.hard, empty); diff != "" {
+				t.Errorf("hard mismatch (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(test.WantSoft, f.soft, empty); diff != "" {
+				t.Errorf("soft mismatch (-want +got):\n%s", diff)
+			}
+			if got.World != "crime" || got.Move != MoveBind {
+				t.Errorf("got world %q and move %q, want the image's", got.World, got.Move)
+			}
+		})
+	}
+}
+
+// TestTeachingOpener checks which lines open like a lesson.
+func TestTeachingOpener(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		In         string
+		WantResult string
+	}{{ // Test 0: Case does not matter.
+		In: "IMAGINE you're a chef.", WantResult: "imagine",
+	}, { // Test 1: A curly apostrophe and an opening quote do not hide it.
+		In: "“Let’s say it rains.”", WantResult: "let's say",
+	}, { // Test 2: Extra spacing does not hide it.
+		In: "  Think\n of a dam.", WantResult: "think of",
+	}, { // Test 3: A comma after the opener still counts.
+		In: "Suppose, for a moment, it rains.", WantResult: "suppose",
+	}, { // Test 4: A longer word that starts the same way is fine.
+		In: "Pictures of the dam won't hold water.", WantResult: "",
+	}, { // Test 5: The words later in the line are fine.
+		In: "Nobody can imagine the dam breaking.", WantResult: "",
+	}, { // Test 6: Openers of several words.
+		In: "It's like when the dam breaks.", WantResult: "it's like when",
+	}, { // Test 7: Another opener of several words.
+		In: "Have you ever watched a dam?", WantResult: "have you ever",
+	}, { // Test 8: An empty line.
+		In: "", WantResult: "",
+	}}
+	for testNum, test := range tests {
+		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
+			t.Parallel()
+			if diff := cmp.Diff(test.WantResult, teachingOpener(test.In)); diff != "" {
+				t.Errorf("mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestCleanVerdict checks how a gate reply is tidied and judged, and whether it passes.
 func TestCleanVerdict(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		In         Verdict
-		WantResult Verdict
-	}{{ // Test 0: A fit above the scale drops to 5.
-		In: Verdict{Fit: 9}, WantResult: Verdict{Fit: 5},
-	}, { // Test 1: A fit below the scale rises to 1.
-		In: Verdict{Fit: -2}, WantResult: Verdict{Fit: 1},
-	}, { // Test 2: A missing fit rises to 1.
-		In: Verdict{}, WantResult: Verdict{Fit: 1},
-	}, { // Test 3: Problems and the fix are trimmed, and blank problems go.
-		In:         Verdict{Fit: 3, Problems: []string{" a ", "", "b"}, Fix: " fix it "},
-		WantResult: Verdict{Fit: 3, Problems: []string{"a", "b"}, Fix: "fix it"},
+		In          Verdict
+		WantResult  Verdict
+		WantProblem string
+		WantPassed  bool
+	}{{ // Test 0: A conclusion and no failures passes, even with a problem listed.
+		In:         Verdict{Conclusion: " act ", Problems: []string{" minor ", ""}, Fix: " cut it "},
+		WantResult: Verdict{Conclusion: "act", Problems: []string{"minor"}, Fix: "cut it"},
+		WantPassed: true,
+	}, { // Test 1: Repeated failures count once.
+		In:         Verdict{Conclusion: "act", Fails: []Fail{FailBorrowed, FailBorrowed}},
+		WantResult: Verdict{Conclusion: "act", Fails: []Fail{FailBorrowed}},
+	}, { // Test 2: No conclusion is no verdict.
+		In: Verdict{}, WantResult: Verdict{}, WantProblem: "conclusion is empty",
+	}, { // Test 3: An unknown failure cannot be used.
+		In:          Verdict{Conclusion: "act", Fails: []Fail{"dull"}},
+		WantResult:  Verdict{Conclusion: "act"},
+		WantProblem: `fails holds "dull", which is not a listed failure`,
+		WantPassed:  true,
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
 			t.Parallel()
 			got := test.In
-			if problem := cleanVerdict(&got); problem != "" {
-				t.Errorf("unexpected problem %q", problem)
+			f := cleanVerdict(&got)
+			if diff := cmp.Diff(test.WantProblem, f.text()); diff != "" {
+				t.Errorf("problem mismatch (-want +got):\n%s", diff)
 			}
 			if diff := cmp.Diff(test.WantResult, got, cmpopts.EquateEmpty()); diff != "" {
-				t.Errorf("mismatch (-want +got):\n%s", diff)
+				t.Errorf("verdict mismatch (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(test.WantPassed, got.Passed()); diff != "" {
+				t.Errorf("passed mismatch (-want +got):\n%s", diff)
 			}
 		})
 	}
 }
 
-// TestAnalogyProblems checks what the final step treats as missing and as the wrong length.
-func TestAnalogyProblems(t *testing.T) {
+// TestCleanRanking checks that an order has to name every label exactly once.
+func TestCleanRanking(t *testing.T) {
 	t.Parallel()
-	mappings := testAnalogy().Mappings
 	tests := []struct {
-		In          Analogy
-		WantMissing []string
-		WantLength  string
-	}{{ // Test 0: A complete analogy of three sentences.
-		In: testAnalogy(), WantMissing: nil, WantLength: "",
-	}, { // Test 1: Two sentences are fine.
-		In:          Analogy{Spoken: "One. Two.", Mappings: mappings, BreaksDown: "b"},
-		WantMissing: nil, WantLength: "",
-	}, { // Test 2: One sentence is too short.
-		In:          Analogy{Spoken: "Just one.", Mappings: mappings, BreaksDown: "b"},
-		WantMissing: nil, WantLength: "spoken has 1 sentence, and it needs two or three",
-	}, { // Test 3: Four sentences are too long.
-		In:          Analogy{Spoken: "One. Two. Three. Four.", Mappings: mappings, BreaksDown: "b"},
-		WantMissing: nil, WantLength: "spoken has 4 sentences, and it needs two or three",
-	}, { // Test 4: Missing parts are listed, and an empty spoken line is not a length problem.
-		In: Analogy{Mappings: mappings[:1]},
-		WantMissing: []string{
-			"spoken is empty", "mappings needs at least 2 complete entries, got 1",
-			"breaks_down is empty",
-		},
-		WantLength: "",
+		In     []string
+		WantOK bool
+	}{{ // Test 0: Every label once, in any case or spacing.
+		In: []string{" c", "A", "b"}, WantOK: true,
+	}, { // Test 1: A label is missing.
+		In: []string{"A", "B"},
+	}, { // Test 2: A label repeats in place of another.
+		In: []string{"A", "B", "B"},
+	}, { // Test 3: A label nobody gave.
+		In: []string{"A", "B", "D"},
+	}, { // Test 4: Every label and one repeat.
+		In: []string{"A", "B", "C", "A"},
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
 			t.Parallel()
-			missing, length := analogyProblems(test.In)
-			if diff := cmp.Diff(test.WantMissing, missing, cmpopts.EquateEmpty()); diff != "" {
-				t.Errorf("missing mismatch (-want +got):\n%s", diff)
-			}
-			if diff := cmp.Diff(test.WantLength, length); diff != "" {
-				t.Errorf("length mismatch (-want +got):\n%s", diff)
-			}
-		})
-	}
-}
-
-// TestCleanAnalogy checks that a final reply takes the winner's world and is trimmed.
-func TestCleanAnalogy(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		In         Analogy
-		World      string
-		WantResult Analogy
-	}{{ // Test 0: The world is forced, text is trimmed, and half mappings go.
-		In: Analogy{
-			World:      "boats",
-			Spoken:     " One. Two. ",
-			Mappings:   []Mapping{{Analogy: " oil ", Real: " patches "}, {Analogy: "leak"}},
-			BreaksDown: " b ",
-		},
-		World: "cars",
-		WantResult: Analogy{
-			World:      "cars",
-			Spoken:     "One. Two.",
-			Mappings:   []Mapping{{Analogy: "oil", Real: "patches"}},
-			BreaksDown: "b",
-		},
-	}}
-	for testNum, test := range tests {
-		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
-			t.Parallel()
-			got := test.In
-			cleanAnalogy(&got, test.World)
-			if diff := cmp.Diff(test.WantResult, got, cmpopts.EquateEmpty()); diff != "" {
-				t.Errorf("mismatch (-want +got):\n%s", diff)
+			r := Ranking{Order: slices.Clone(test.In)}
+			f := cleanRanking(&r, []string{"A", "B", "C"})
+			if diff := cmp.Diff(test.WantOK, f.none()); diff != "" {
+				t.Errorf("mismatch (-want +got):\n%s\nflaws: %s", diff, f.text())
 			}
 		})
 	}

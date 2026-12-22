@@ -11,6 +11,10 @@ Tradeoff: {{.Tradeoff}}
 Cost of doing nothing: {{.CostOfInaction}}
 Decision: {{.Decision}}
 Point to land: {{.Point}}
+Belief: {{.Belief}}
+Turn: {{.Turn}}
+Stakes: {{.Stakes}}
+Moves: {{range $i, $m := .Moves}}{{if $i}}, {{end}}{{$m}}{{end}}
 Causal chain:
 {{- range $i, $link := .Chain}}
 {{inc $i}}. {{$link}}
@@ -21,12 +25,12 @@ Causal chain:
 {{define "analogyBlock" -}}
 <analogy>
 <world>{{.World}}</world>
+One-liner: {{.OneLiner}}
 Spoken: {{.Spoken}}
 Mappings:
 {{- range .Mappings}}
 - {{.Analogy}} stands for {{.Real}}
 {{- end}}
-Decision line: {{.DecisionLine}}
 Where it breaks down: {{.BreaksDown}}
 </analogy>
 {{- end}}

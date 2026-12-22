@@ -30,23 +30,37 @@ type promptData struct {
 	Audience string
 	// Skeleton is the structure pulled out of the summary.
 	Skeleton Skeleton
-	// World is the world a draft draws from.
-	World string
-	// Dropped lists why drafts from earlier rounds did not hold up.
-	Dropped []string
-	// Candidate is the analogy being checked or finished.
+	// Preferred lists the worlds the speaker asked the scout for.
+	Preferred []string
+	// Tried lists the images earlier rounds used and what came of each, one line per image.
+	Tried []string
+	// Image is the image a draft is written from.
+	Image Image
+	// Entries lists the drafts being ranked.
+	Entries []entry
+	// Candidate is the comparison being gated or sharpened.
 	Candidate Candidate
-	// Verdict is the check of the analogy being finished.
+	// Verdict is the gate's decision on the comparison being sharpened.
 	Verdict Verdict
 	// Problem says what was wrong with the last reply when a request is retried.
 	Problem string
 }
 
-// templateFor returns the name of the prompt template for step. The re-check of the polished
-// analogy uses the check template, so it is judged by the same rules as the drafts.
+// entry is one draft as a judge call sees it.
+type entry struct {
+	// Label is the letter the judge knows the draft by.
+	Label string
+	// OneLiner is the draft's one-liner.
+	OneLiner string
+	// Spoken is the draft's spoken version.
+	Spoken string
+}
+
+// templateFor returns the name of the prompt template for step. The recheck of a sharpened
+// comparison uses the gate template, so it is held to the same rules as the drafts.
 func templateFor(step Step) string {
 	if step == StepRecheck {
-		step = StepCheck
+		step = StepGate
 	}
 	return string(step) + ".tmpl"
 }

@@ -21,32 +21,29 @@ import (
 // errTestModel is the error the scripted model returns when told to fail.
 var errTestModel = errors.New("test model failure")
 
-// testSummary is the summary the Run tests send.
-const testSummary = "Our deploy pipeline breaks every week, and the team patches it by hand."
+const (
+	// testSummary is the summary the Run tests send.
+	testSummary = "Our deploy pipeline breaks every week, and the team patches it by hand."
+	// testProblem is the problem every failing test verdict names.
+	testProblem = "they would think it can wait"
+)
 
 // testReply is one scripted answer from testModel.
 type testReply struct {
-	// Text is the reply text, returned when Err is nil and Cancel is false.
+	// Text is the reply text, returned when the fields below are unset.
 	Text string
+	// From builds the reply from the request, when set.
+	From func(req Request) string
 	// Err is returned in place of a reply when set.
 	Err error
 	// Cancel cancels the context of the run under test and returns the context's error.
 	Cancel bool
 }
 
-// promptWant names a prompt a test expects, or does not expect, the model to receive.
-type promptWant struct {
-	// Step is the step of the request.
-	Step Step
-	// World is the world named in the prompt, or empty to match any world.
-	World string
-	// Text is the text the prompt contains.
-	Text string
-}
-
-// testModel is a scripted Completer. It answers by key: the step name for the skeleton, final,
-// and recheck steps, and the step and world for drafts and checks, such as "draft/cars", with
-// "draft/*" as the fallback. Once a key's replies run out, the last one repeats.
+// testModel is a scripted Completer. It answers by key: the step and the world for the steps
+// that work on one world, such as "draft/sea", the step and 1 or 2 for the judge calls, and the
+// step alone for the rest. A key with no replies falls back to the step and "*". Once a key's
+// replies run out, the last one repeats.
 type testModel struct {
 	// replies maps a key to its replies in call order.
 	replies map[string][]testReply
@@ -56,6 +53,8 @@ type testModel struct {
 	mu sync.Mutex
 	// calls counts the calls made for each key.
 	calls map[string]int
+	// prompts records the prompts sent for each key, in call order.
+	prompts map[string][]string
 	// requests records every request in arrival order.
 	requests []Request
 	// running counts the calls in progress.
@@ -66,17 +65,30 @@ type testModel struct {
 
 // newTestModel returns a testModel that answers from replies.
 func newTestModel(replies map[string][]testReply) *testModel {
-	return &testModel{replies: replies, calls: map[string]int{}}
+	return &testModel{replies: replies, calls: map[string]int{}, prompts: map[string][]string{}}
+}
+
+// testKey returns the key req is answered by.
+func testKey(req Request) string {
+	switch req.Step {
+	case StepDraft, StepGate, StepSharpen, StepRecheck:
+		return string(req.Step) + "/" + promptWorld(req.Prompt)
+	case StepJudge:
+		if strings.Contains(req.Prompt, "<finalists>\n\nA\n") {
+			return "judge/1"
+		}
+		return "judge/2"
+	default:
+		return string(req.Step)
+	}
 }
 
 // Complete answers req from the script.
 func (m *testModel) Complete(ctx context.Context, req Request) (string, error) {
-	key := string(req.Step)
-	if req.Step == StepDraft || req.Step == StepCheck {
-		key += "/" + promptWorld(req.Prompt)
-	}
+	key := testKey(req)
 	m.mu.Lock()
 	m.requests = append(m.requests, req)
+	m.prompts[key] = append(m.prompts[key], req.Prompt)
 	m.running++
 	m.peak = max(m.peak, m.running)
 	list, ok := m.replies[key]
@@ -96,83 +108,79 @@ func (m *testModel) Complete(ctx context.Context, req Request) (string, error) {
 		return "", fmt.Errorf("no reply scripted for %s", key)
 	}
 	reply := list[min(n, len(list)-1)]
-	if reply.Cancel {
+	switch {
+	case reply.Cancel:
 		m.cancel()
 		return "", ctx.Err()
+	case reply.Err != nil:
+		return "", reply.Err
+	case reply.From != nil:
+		return reply.From(req), nil
 	}
-	return reply.Text, reply.Err
+	return reply.Text, nil
 }
 
-// callCount returns how many calls the model received.
-func (m *testModel) callCount() int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return len(m.requests)
-}
-
-// prompted reports whether any request the model received matches want.
-func (m *testModel) prompted(want promptWant) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, req := range m.requests {
-		if req.Step != want.Step || (want.World != "" && promptWorld(req.Prompt) != want.World) {
-			continue
-		}
-		if strings.Contains(req.Prompt, want.Text) {
-			return true
-		}
-	}
-	return false
-}
-
-// testEvents collects progress events, which arrive from several goroutines.
-type testEvents struct {
-	// mu guards list.
-	mu sync.Mutex
-	// list holds the events in arrival order.
-	list []Event
-}
-
-// add records ev.
-func (e *testEvents) add(ev Event) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.list = append(e.list, ev)
-}
-
-// promptWorld returns the text inside the first world tag of prompt.
+// promptWorld returns the world a draft, gate, or sharpen prompt works on.
 func promptWorld(prompt string) string {
-	_, rest, ok := strings.Cut(prompt, "<world>")
-	if !ok {
-		return ""
+	if _, rest, ok := strings.Cut(prompt, "<image>\nWorld: "); ok {
+		world, _, _ := strings.Cut(rest, "\n")
+		return world
 	}
+	_, rest, _ := strings.Cut(prompt, "<world>")
 	world, _, _ := strings.Cut(rest, "</world>")
 	return world
 }
 
-// jsonReply returns a reply holding v as JSON.
-func jsonReply(t *testing.T, v any) testReply {
-	t.Helper()
+// toJSON returns v as JSON. It panics on a value that does not encode, a mistake in the test.
+func toJSON(v any) string {
 	b, err := json.Marshal(v)
 	if err != nil {
-		t.Fatalf("marshal reply: %v", err)
+		panic(err)
 	}
-	return testReply{Text: string(b)}
+	return string(b)
 }
 
-// testScript returns replies that let every step succeed, with every check and the re-check
-// kept at fit 4, and then applies overrides.
-func testScript(t *testing.T, overrides map[string][]testReply) map[string][]testReply {
-	t.Helper()
+// says returns the script of one reply holding v as JSON.
+func says(v any) []testReply {
+	return []testReply{{Text: toJSON(v)}}
+}
+
+// testScript returns replies that let every step succeed, and then applies overrides. The scout
+// keeps world1 to world6, and both judges rank them in that order.
+func testScript(overrides map[string][]testReply) map[string][]testReply {
 	replies := map[string][]testReply{
-		"skeleton": {jsonReply(t, testSkeleton())},
-		"draft/*":  {jsonReply(t, testCandidate())},
-		"check/*":  {jsonReply(t, testVerdict(4))},
-		"final":    {jsonReply(t, testAnalogy())},
-		"recheck":  {jsonReply(t, testVerdict(4))},
+		"skeleton": says(testSkeleton()),
+		"scout":    says(testScouted()),
+		"draft/*": {{From: func(req Request) string {
+			return toJSON(testCandidate(promptWorld(req.Prompt)))
+		}}},
+		"gate/*":  says(testPass()),
+		"judge/*": {{From: func(req Request) string { return toJSON(testRanking(req.Prompt)) }}},
+		"sharpen/*": {{From: func(req Request) string {
+			return toJSON(testSharp(promptWorld(req.Prompt)))
+		}}},
+		"recheck/*": says(testPass()),
 	}
 	maps.Copy(replies, overrides)
 	return replies
+}
+
+// testRanking ranks the drafts in a judge prompt by the names of their worlds, so both calls
+// agree. It puts the worlds in first ahead of the rest.
+func testRanking(prompt string, first ...string) Ranking {
+	labels := map[string]string{}
+	blocks := strings.Split(prompt, "\nOne-liner: The ")
+	for i, block := range blocks[1:] {
+		world, _, _ := strings.Cut(block, " ")
+		labels[world] = blocks[i][len(blocks[i])-1:]
+	}
+	r := Ranking{Note: "it lands harder"}
+	for _, world := range slices.Concat(first, slices.Sorted(maps.Keys(labels))) {
+		if label := labels[world]; !slices.Contains(r.Order, label) {
+			r.Order = append(r.Order, label)
+		}
+	}
+	return r
 }
 
 // testSkeleton returns a usable skeleton.
@@ -187,167 +195,126 @@ func testSkeleton() Skeleton {
 		CostOfInaction: "the breaks come more often until a release fails outright",
 		Decision:       "fund a rebuild of the pipeline or keep patching",
 		Point:          "the cheap fix has become the expensive one",
-		Chain: []string{
-			"the pipeline breaks", "the team patches it", "the patches pile up",
-		},
+		Belief:         "patching is free",
+		Turn:           "the patches are what is breaking it",
+		Stakes:         "a release that cannot be got back",
+		Moves:          []Move{MoveTrap, MoveSmallAsk},
+		Chain:          []string{"the pipeline breaks", "the team patches it", "the patches pile up"},
 	}
 }
 
-// testCandidate returns a usable draft. Its world is wrong on purpose, since Run sets it.
-func testCandidate() Candidate {
+// testScouted returns twenty images, world1 to world20, that keeps the given positions, or the
+// first six when none are given. Every image makes the trap move.
+func testScouted(keep ...int) Scouted {
+	if len(keep) == 0 {
+		keep = []int{1, 2, 3, 4, 5, 6}
+	}
+	s := Scouted{Keep: keep}
+	for i := range 20 {
+		s.Images = append(s.Images, Image{
+			World: fmt.Sprintf("world%d", i+1), Scene: "A dog waits at a gate.",
+			Mechanism: "it looks safe and is not", Move: MoveTrap,
+		})
+	}
+	return s
+}
+
+// testCandidate returns a usable draft from world.
+func testCandidate(world string) Candidate {
 	return Candidate{
-		World:  "boats",
-		Spoken: "We keep topping off the oil instead of fixing the leak. Each top-off buys a week.",
+		World:    world,
+		Move:     MoveTrap,
+		OneLiner: "The " + world + " gate is open.",
+		Spoken:   "The " + world + " gate is open. The dog has already noticed.",
 		Mappings: []Mapping{
-			{Analogy: "topping off the oil", Real: "patching the pipeline"},
-			{Analogy: "the leak", Real: "the broken pipeline"},
+			{Analogy: "the gate", Real: "the pipeline"}, {Analogy: "the dog", Real: "the breaks"},
 		},
-		DecisionLine: "fix the leak",
-		BreaksDown:   "a mechanic can see a leak, and nobody can see the pipeline wear out",
+		BreaksDown: "a gate can be shut, and we can say so",
 	}
 }
 
-// testVerdict returns a verdict that passes every check at fit.
-func testVerdict(fit int) Verdict {
+// testSharp returns the sharpened form of testCandidate.
+func testSharp(world string) Candidate {
+	c := testCandidate(world)
+	c.OneLiner = "Shut the " + world + " gate."
+	return c
+}
+
+// testPass returns a verdict with no failures.
+func testPass() Verdict {
+	return Verdict{Conclusion: "we have to act now", Fix: "name the gate"}
+}
+
+// testFailed returns a verdict that fails for talking down and names testProblem.
+func testFailed() Verdict {
 	return Verdict{
-		SameShape: true, FamiliarWorld: true, PointsAtDecision: true,
-		Fit: fit, Fix: "name the leak",
+		Conclusion: "it can wait", Fails: []Fail{FailTalksDown}, Problems: []string{testProblem},
 	}
 }
 
-// testProblem is the problem every dropped test verdict names.
-const testProblem = "the chain runs backward"
-
-// testDropped returns a verdict that fails the shape check and names testProblem.
-func testDropped() Verdict {
-	return Verdict{FamiliarWorld: true, Fit: 2, Problems: []string{testProblem}, Fix: "start over"}
-}
-
-// testAnalogy returns a usable final analogy. Its world is wrong on purpose, since Run sets it.
-func testAnalogy() Analogy {
-	return Analogy{
-		World: "boats",
-		Spoken: "We keep topping off the oil instead of fixing the leak. " +
-			"Every top-off hides more damage underneath. It is time to put the car in the shop.",
-		Mappings: []Mapping{
-			{Analogy: "topping off the oil", Real: "patching the pipeline"},
-			{Analogy: "the leak", Real: "the broken pipeline"},
-			{Analogy: "the shop", Real: "a funded rebuild"},
-		},
-		BreaksDown: "a mechanic can see a leak, and nobody can see the pipeline wear out",
+// failGates returns overrides that make the gate fail each of the given worlds.
+func failGates(worlds ...int) map[string][]testReply {
+	out := map[string][]testReply{}
+	for _, n := range worlds {
+		out[fmt.Sprintf("gate/world%d", n)] = says(testFailed())
 	}
+	return out
 }
 
-// testFinal returns testAnalogy with its world set to world, as Run returns it.
-func testFinal(world string) Analogy {
-	a := testAnalogy()
-	a.World = world
-	return a
+// with returns base with extra copied over it.
+func with(base, extra map[string][]testReply) map[string][]testReply {
+	maps.Copy(base, extra)
+	return base
 }
 
-// testDraftAnalogy returns testCandidate as a final analogy from world, word for word, as Run
-// returns it when the checked draft stands in for the polished text.
-func testDraftAnalogy(world string) Analogy {
-	c := testCandidate()
-	return Analogy{World: world, Spoken: c.Spoken, Mappings: c.Mappings, BreaksDown: c.BreaksDown}
-}
-
-// recheckLine describes the check of the polished analogy as its outcome, or "" when there
-// was none.
-func recheckLine(c *Checked) string {
-	switch {
-	case c == nil:
-		return ""
-	case c.Kept:
-		return "kept"
-	case c.Verdict.Fit == 0:
-		return "unchecked"
-	default:
-		return "dropped"
-	}
-}
-
-// checkedLines describes each checked candidate as its round, world, and outcome.
-func checkedLines(checked []Checked) []string {
-	lines := make([]string, 0, len(checked))
-	for _, c := range checked {
-		outcome := "dropped"
-		switch {
-		case c.Kept:
-			outcome = "kept"
-		case c.Verdict.Fit == 0:
-			outcome = "unchecked"
+// finalistLines describes each finalist by its world and whether its text is sharpened.
+func finalistLines(fs []Finalist) []string {
+	lines := make([]string, len(fs))
+	for i, f := range fs {
+		kind := "draft"
+		if strings.HasPrefix(f.Candidate.OneLiner, "Shut") {
+			kind = "sharp"
 		}
-		lines = append(lines, fmt.Sprintf("%d %s %s", c.Round, c.Candidate.World, outcome))
+		lines[i] = f.Candidate.World + " " + kind
 	}
 	return lines
 }
 
-// TestDefaultConfig checks the default settings.
-func TestDefaultConfig(t *testing.T) {
-	t.Parallel()
-	ignoreProgress := cmpopts.IgnoreFields(Config{}, "Progress")
-	tests := []struct {
-		WantResult Config
-	}{{ // Test 0: The documented defaults.
-		WantResult: Config{
-			Worlds: []string{"cars", "kitchens", "construction", "sports"},
-			FallbackWorlds: []string{
-				"home plumbing", "gardening", "air travel", "household budgets",
-			},
-			MaxWorlds: 6,
-			Rounds:    2,
-			Workers:   4,
-			MinFit:    3,
-		},
-	}}
-	for testNum, test := range tests {
-		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
-			t.Parallel()
-			got := DefaultConfig()
-			if diff := cmp.Diff(test.WantResult, got, ignoreProgress); diff != "" {
-				t.Errorf("mismatch (-want +got):\n%s", diff)
-			}
-		})
+// checkedLines describes each checked draft by its round, world, and outcome.
+func checkedLines(checked []Checked) []string {
+	lines := make([]string, len(checked))
+	for i, c := range checked {
+		outcome := "failed"
+		switch {
+		case c.Verdict.Passed():
+			outcome = "passed"
+		case c.Verdict.Conclusion == "":
+			outcome = "unchecked"
+		}
+		lines[i] = fmt.Sprintf("%d %s %s", c.Round, c.Candidate.World, outcome)
 	}
+	return lines
 }
 
 // TestNewWithConfig checks that unset settings take their defaults and set ones stay.
 func TestNewWithConfig(t *testing.T) {
 	t.Parallel()
-	def := DefaultConfig()
-	ignoreProgress := cmpopts.IgnoreFields(Config{}, "Progress")
 	tests := []struct {
-		In           Config
-		WantResult   Config
-		WantProgress bool
-	}{{ // Test 0: A zero config takes every default.
-		In: Config{}, WantResult: def,
-	}, { // Test 1: Set fields stay, and the rest take defaults.
-		In: Config{Worlds: []string{"boats"}, Workers: 2, MinFit: 4},
-		WantResult: Config{
-			Worlds:         []string{"boats"},
-			FallbackWorlds: def.FallbackWorlds,
-			MaxWorlds:      def.MaxWorlds,
-			Rounds:         def.Rounds,
-			Workers:        2,
-			MinFit:         4,
-		},
-	}, { // Test 2: Numbers below one take defaults.
-		In:         Config{MaxWorlds: -1, Rounds: -3, Workers: -2, MinFit: -4},
-		WantResult: def,
-	}, { // Test 3: A progress function stays.
-		In: Config{Progress: func(Event) {}}, WantResult: def, WantProgress: true,
+		In          Config
+		WantWorkers int
+	}{{ // Test 0: Unset workers take the default.
+		In: Config{}, WantWorkers: 6,
+	}, { // Test 1: Workers below one take the default.
+		In: Config{Workers: -2}, WantWorkers: 6,
+	}, { // Test 2: Set workers stay.
+		In: Config{Workers: 2}, WantWorkers: 2,
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
 			t.Parallel()
-			got := NewWithConfig(newTestModel(nil), test.In).cfg
-			if diff := cmp.Diff(test.WantResult, got, ignoreProgress); diff != "" {
+			got := NewWithConfig(newTestModel(nil), test.In).cfg.Workers
+			if diff := cmp.Diff(test.WantWorkers, got); diff != "" {
 				t.Errorf("mismatch (-want +got):\n%s", diff)
-			}
-			if diff := cmp.Diff(test.WantProgress, got.Progress != nil); diff != "" {
-				t.Errorf("progress mismatch (-want +got):\n%s", diff)
 			}
 		})
 	}
@@ -384,399 +351,230 @@ func TestNewPanics(t *testing.T) {
 // TestRun checks Run end to end against a scripted model.
 func TestRun(t *testing.T) {
 	t.Parallel()
-	in := Input{Summary: testSummary}
-	noDecision := testSkeleton()
-	noDecision.Decision = ""
-	oneLink := testSkeleton()
-	oneLink.Chain = oneLink.Chain[:1]
-	oneMapping := testCandidate()
-	oneMapping.Mappings = oneMapping.Mappings[:1]
-	noBreak := testAnalogy()
-	noBreak.BreaksDown = ""
-	long := testAnalogy()
-	long.Spoken += " We should book it this week."
-	longFinal := long
-	longFinal.World = "cars"
-	nearMiss := Verdict{
-		SameShape: true, FamiliarWorld: true, Fit: 2,
-		Problems: []string{"it never reaches the decision"},
+	fail := []testReply{{Err: errTestModel}}
+	bad := []testReply{{Text: "{not json"}}
+	round2 := testScouted(7, 8, 9, 10, 11, 12)
+	twoScouts := []testReply{says(testScouted())[0], says(round2)[0]}
+	named := testScouted()
+	named.Images[19].World = "Boats"
+	noTurn := testSkeleton()
+	noTurn.Turn = ""
+	long := testSharp("world1")
+	long.OneLiner = "Shut the gate. Shut it now. Shut it for good."
+	lesson := testCandidate("world1")
+	lesson.OneLiner = "Imagine a gate."
+	const line = "world1: A dog waits at a gate."
+	six := []string{
+		"1 world1 passed", "1 world2 passed", "1 world3 passed", "1 world4 passed",
+		"1 world5 passed", "1 world6 passed",
 	}
-	picky := testVerdict(5)
-	picky.Problems = []string{"the crew is never named"}
-	bad := testReply{Text: "{not json"}
-	var scratch Analogy
-	notJSON := "the reply is not valid JSON for the schema: " +
-		json.Unmarshal([]byte(bad.Text), &scratch).Error()
-	fail := testReply{Err: errTestModel}
-	dropped := []testReply{jsonReply(t, testDropped())}
-	allKept := []string{"1 cars kept", "1 kitchens kept", "1 construction kept", "1 sports kept"}
-	allDropped := []string{
-		"1 cars dropped", "1 kitchens dropped", "1 construction dropped", "1 sports dropped",
-	}
-	droppedLine := func(world string) string {
-		return "- " + world + `: "` + testCandidate().Spoken + `" was dropped because ` +
-			testProblem + "\n"
-	}
-	const (
-		keptAsIs     = "kept as is: spoken has 4 sentences, and it needs two or three"
-		polishFailed = "polish failed, this is the checked draft: "
-		recheckNo    = "the polished analogy did not pass its check, this is the checked draft: "
-		recheckError = "the check of the polished analogy failed, this is the checked draft: "
-	)
+	sharp3 := []string{"world1 sharp", "world2 sharp", "world3 sharp"}
 
 	tests := []struct {
-		Replies      map[string][]testReply
-		Input        Input
-		Config       Config
-		WantAnalogy  Analogy
-		WantSkeleton Skeleton
-		WantChecked  []string
-		WantPrompts  []promptWant
-		WantAbsent   []promptWant
-		WantRecheck  string
-		WantNote     string
-		WantRounds   int
-		WantCalls    int
-		WantErrText  string
-		Want         error
-	}{{ // Test 0: Every step succeeds, the best fit wins, the final prompt carries the winner's
-		// fit and first problem, and the re-check sees the polished text with the draft's
-		// decision line.
-		Replies: testScript(t, map[string][]testReply{
-			"check/construction": {jsonReply(t, picky)},
-		}),
-		Input:        in,
-		WantAnalogy:  testFinal("construction"),
-		WantSkeleton: testSkeleton(),
-		WantChecked:  allKept,
-		WantPrompts: []promptWant{{
-			Step: StepFinal, World: "construction",
-			Text: "<check>\nFit: 5 of 5\nProblems:\n- the crew is never named\n" +
-				"Suggested fix: name the leak\n</check>",
-		}, {
-			Step: StepRecheck, World: "construction",
-			Text: "Spoken: " + testAnalogy().Spoken + "\n",
-		}, {
-			Step: StepRecheck, World: "construction", Text: "Decision line: fix the leak\n",
-		}},
-		WantRecheck: "kept",
-		WantRounds:  1,
-		WantCalls:   11,
-	}, { // Test 1: A preferred world beats a higher fit.
-		Replies: testScript(t, map[string][]testReply{
-			"check/*":         {jsonReply(t, testVerdict(5))},
-			"check/Gardening": {jsonReply(t, testVerdict(3))},
-		}),
-		Input:        Input{Summary: testSummary, Worlds: []string{" Gardening "}},
-		WantAnalogy:  testFinal("Gardening"),
-		WantSkeleton: testSkeleton(),
-		WantChecked:  append([]string{"1 Gardening kept"}, allKept...),
-		WantRecheck:  "kept",
-		WantRounds:   1,
-		WantCalls:    13,
-	}, { // Test 2: Round two runs after every draft is dropped, and its prompts show each
-		// dropped draft with the reason.
-		Replies: testScript(t, map[string][]testReply{
-			"check/cars":         dropped,
-			"check/kitchens":     dropped,
-			"check/construction": dropped,
-			"check/sports":       dropped,
-		}),
-		Input:        in,
-		WantAnalogy:  testFinal("home plumbing"),
-		WantSkeleton: testSkeleton(),
-		WantChecked: append(slices.Clone(allDropped),
-			"2 home plumbing kept", "2 gardening kept", "2 air travel kept",
-			"2 household budgets kept"),
-		WantPrompts: []promptWant{{
-			Step:  StepDraft,
-			World: "gardening",
-			Text: "<dropped>\n" + droppedLine("cars") + droppedLine("kitchens") +
-				droppedLine("construction") + droppedLine("sports") + "</dropped>",
-		}},
-		WantAbsent:  []promptWant{{Step: StepDraft, World: "cars", Text: "<dropped>"}},
-		WantRecheck: "kept",
-		WantRounds:  2,
-		WantCalls:   19,
-	}, { // Test 3: Nothing holds up in either round, and the error names the closest draft.
-		Replies: testScript(t, map[string][]testReply{
-			"check/*":        dropped,
-			"check/kitchens": {jsonReply(t, nearMiss)},
-		}),
-		Input:        in,
-		WantSkeleton: testSkeleton(),
-		WantChecked: append(slices.Clone(allDropped),
-			"2 home plumbing dropped", "2 gardening dropped", "2 air travel dropped",
-			"2 household budgets dropped"),
-		WantRounds:  2,
-		WantCalls:   17,
-		WantErrText: "closest was kitchens at fit 2: it never reaches the decision",
+		Replies       map[string][]testReply
+		Worlds        []string
+		WantFinalists []string
+		WantChecked   []string
+		WantNotes     []string
+		WantFirstNote string
+		WantPrompts   map[string]string
+		WantJudged    int
+		WantCalls     int
+		WantErrText   string
+		Want          error
+	}{{ // Test 0: A clean run makes 22 calls and offers three sharpened comparisons.
+		Replies:       testScript(nil),
+		WantFinalists: sharp3,
+		WantChecked:   six,
+		WantPrompts: map[string]string{
+			"draft/world2":   "Why it works: it looks safe and is not\nMove: trap\n",
+			"gate/world2":    "One-liner: The world2 gate is open.\nSpoken: ",
+			"sharpen/world1": "A suggestion from the check: name the gate\n",
+			"recheck/world1": "One-liner: Shut the world1 gate.\n",
+			"judge/1":        "\n\nA\nOne-liner: The world1 gate",
+			"judge/2":        "\n\nG\nOne-liner: The world6 gate",
+		},
+		WantJudged: 2,
+		WantCalls:  22,
+	}, { // Test 1: Two drafts pass, so a second round runs and is told what was tried.
+		Replies: testScript(with(failGates(1, 2, 3, 4), map[string][]testReply{"scout": twoScouts})),
+		// Names sort as text, so world10 ranks ahead of world5.
+		WantFinalists: []string{"world10 sharp", "world11 sharp", "world12 sharp"},
+		WantChecked: []string{
+			"1 world1 failed", "1 world2 failed", "1 world3 failed", "1 world4 failed",
+			"1 world5 passed", "1 world6 passed", "2 world7 passed", "2 world8 passed",
+			"2 world9 passed", "2 world10 passed", "2 world11 passed", "2 world12 passed",
+		},
+		WantPrompts: map[string]string{
+			"scout": "<tried>\n- " + line + " Failed: talks down: " + testProblem + "\n",
+		},
+		WantJudged: 2,
+		WantCalls:  35,
+	}, { // Test 2: One survivor after both rounds skips the judge.
+		Replies: testScript(with(failGates(2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12),
+			map[string][]testReply{"scout": twoScouts})),
+		WantFinalists: []string{"world1 sharp"},
+		WantChecked: []string{
+			"1 world1 passed", "1 world2 failed", "1 world3 failed", "1 world4 failed",
+			"1 world5 failed", "1 world6 failed", "2 world7 failed", "2 world8 failed",
+			"2 world9 failed", "2 world10 failed", "2 world11 failed", "2 world12 failed",
+		},
+		WantNotes: []string{"only one draft passed the check, so there are no others to show"},
+		WantPrompts: map[string]string{
+			"scout": line + " This one is already in use, so do not repeat it.\n",
+		},
+		WantCalls: 29,
+	}, { // Test 3: Nothing passes in either round.
+		Replies: testScript(map[string][]testReply{"gate/*": says(testFailed())}),
+		WantChecked: []string{
+			"1 world1 failed", "1 world2 failed", "1 world3 failed", "1 world4 failed",
+			"1 world5 failed", "1 world6 failed", "2 world1 failed", "2 world2 failed",
+			"2 world3 failed", "2 world4 failed", "2 world5 failed", "2 world6 failed",
+		},
+		WantCalls:   27,
+		WantErrText: "closest was world1: talks down: " + testProblem,
 		Want:        ErrNoFit,
-	}, { // Test 4: A skeleton missing its decision gets one retry that names the problem.
-		Replies: testScript(t, map[string][]testReply{
-			"skeleton": {jsonReply(t, noDecision), jsonReply(t, testSkeleton())},
+	}, { // Test 4: One judge call fails, and the other decides.
+		Replies:       testScript(map[string][]testReply{"judge/2": fail}),
+		WantFinalists: sharp3,
+		WantChecked:   six,
+		WantNotes: []string{"one of the two rankings failed, so the other decided: " +
+			"model call: judge step: test model failure"},
+		WantJudged: 1,
+		WantCalls:  22,
+	}, { // Test 5: Both judge calls fail, and the scout's order stands.
+		Replies: testScript(map[string][]testReply{
+			"judge/*": fail, "scout": says(testScouted(6, 5, 4, 3, 2, 1)),
 		}),
-		Input:        in,
-		WantAnalogy:  testFinal("cars"),
-		WantSkeleton: testSkeleton(),
-		WantChecked:  allKept,
-		WantPrompts: []promptWant{{
-			Step: StepSkeleton,
-			Text: "An earlier reply to this request could not be used: decision is empty.",
-		}},
-		WantRecheck: "kept",
-		WantRounds:  1,
-		WantCalls:   12,
-	}, { // Test 5: A skeleton that is bad twice gives ErrBadReply.
-		Replies: testScript(t, map[string][]testReply{
-			"skeleton": {jsonReply(t, oneLink)},
-		}),
-		Input:       in,
-		WantCalls:   2,
-		WantErrText: "causal_chain needs at least 2 links, got 1",
-		Want:        ErrBadReply,
-	}, { // Test 6: A skeleton reply that is not JSON twice gives ErrBadReply.
-		Replies:     testScript(t, map[string][]testReply{"skeleton": {bad}}),
-		Input:       in,
-		WantCalls:   2,
-		WantErrText: "not valid JSON",
-		Want:        ErrBadReply,
-	}, { // Test 7: A failed skeleton call stops the run with the call's own error.
-		Replies:   testScript(t, map[string][]testReply{"skeleton": {fail}}),
-		Input:     in,
-		WantCalls: 1,
-		Want:      errTestModel,
-	}, { // Test 8: One failed draft does not sink the round.
-		Replies:      testScript(t, map[string][]testReply{"draft/kitchens": {bad}}),
-		Input:        in,
-		WantAnalogy:  testFinal("cars"),
-		WantSkeleton: testSkeleton(),
-		WantChecked:  []string{"1 cars kept", "1 construction kept", "1 sports kept"},
-		WantRecheck:  "kept",
-		WantRounds:   1,
-		WantCalls:    11,
-	}, { // Test 9: A draft with one mapping gets one retry that names the problem.
-		Replies: testScript(t, map[string][]testReply{
-			"draft/cars": {jsonReply(t, oneMapping), jsonReply(t, testCandidate())},
-		}),
-		Input:        in,
-		WantAnalogy:  testFinal("cars"),
-		WantSkeleton: testSkeleton(),
-		WantChecked:  allKept,
-		WantPrompts: []promptWant{{
-			Step:  StepDraft,
-			World: "cars",
-			Text:  "mappings needs at least 2 complete entries, got 1",
-		}},
-		WantRecheck: "kept",
-		WantRounds:  1,
-		WantCalls:   12,
-	}, { // Test 10: Every draft failing to decode returns ErrBadReply.
-		Replies:      testScript(t, map[string][]testReply{"draft/*": {bad}}),
-		Input:        in,
-		WantSkeleton: testSkeleton(),
-		WantRounds:   1,
-		WantCalls:    9,
-		WantErrText:  "every draft in round 1 failed",
-		Want:         ErrBadReply,
-	}, { // Test 11: Every draft call failing returns the call's error, naming each world.
-		Replies:      testScript(t, map[string][]testReply{"draft/*": {fail}}),
-		Input:        in,
-		WantSkeleton: testSkeleton(),
-		WantRounds:   1,
-		WantCalls:    5,
-		WantErrText: "every draft in round 1 failed: " +
-			"cars: model call: draft step: test model failure\n" +
-			"kitchens: model call: draft step: test model failure",
-		Want: errTestModel,
-	}, { // Test 12: A failed check leaves its candidate unkept, and the rest go on.
-		Replies:      testScript(t, map[string][]testReply{"check/cars": {fail}}),
-		Input:        in,
-		WantAnalogy:  testFinal("kitchens"),
-		WantSkeleton: testSkeleton(),
+		WantFinalists: []string{"world6 sharp", "world5 sharp", "world4 sharp"},
 		WantChecked: []string{
-			"1 cars unchecked", "1 kitchens kept", "1 construction kept", "1 sports kept",
+			"1 world6 passed", "1 world5 passed", "1 world4 passed", "1 world3 passed",
+			"1 world2 passed", "1 world1 passed",
 		},
-		WantRecheck: "kept",
-		WantRounds:  1,
-		WantCalls:   11,
-	}, { // Test 13: Every check failing returns the call's error.
-		Replies:      testScript(t, map[string][]testReply{"check/*": {fail}}),
-		Input:        in,
-		WantSkeleton: testSkeleton(),
+		WantNotes: []string{"both rankings failed, so these are in the order the images were found: " +
+			"model call: judge step: test model failure\nmodel call: judge step: test model failure"},
+		WantCalls: 22,
+	}, { // Test 6: A failed sharpen offers the draft and says so.
+		Replies:       testScript(map[string][]testReply{"sharpen/world1": fail}),
+		WantFinalists: []string{"world1 draft", "world2 sharp", "world3 sharp"},
+		WantChecked:   six,
+		WantFirstNote: "sharpening failed, so this is the draft that passed: " +
+			"model call: sharpen step: test model failure",
+		WantJudged: 2,
+		WantCalls:  21,
+	}, { // Test 7: A sharpened text that does not pass gives way to the draft.
+		Replies:       testScript(map[string][]testReply{"recheck/world1": says(testFailed())}),
+		WantFinalists: []string{"world1 draft", "world2 sharp", "world3 sharp"},
+		WantChecked:   six,
+		WantFirstNote: "the sharpened text did not pass its check, so this is the draft that " +
+			"passed: talks down: " + testProblem,
+		WantJudged: 2,
+		WantCalls:  22,
+	}, { // Test 8: A recheck call that fails gives way to the draft too.
+		Replies:       testScript(map[string][]testReply{"recheck/world1": fail}),
+		WantFinalists: []string{"world1 draft", "world2 sharp", "world3 sharp"},
+		WantChecked:   six,
+		WantFirstNote: "the check of the sharpened text failed, so this is the draft that passed: " +
+			"model call: recheck step: test model failure",
+		WantJudged: 2,
+		WantCalls:  22,
+	}, { // Test 9: A sharpened text that is still too long after its retry is kept with a note.
+		Replies:       testScript(map[string][]testReply{"sharpen/world1": says(long)}),
+		WantFinalists: sharp3,
+		WantChecked:   six,
+		WantFirstNote: "kept as is: one_liner has 3 sentences, and the limit is 2",
+		WantJudged:    2,
+		WantCalls:     23,
+	}, { // Test 10: Text that comes back unchanged is not gated again.
+		Replies: testScript(map[string][]testReply{
+			"sharpen/world1": says(testCandidate("world1")),
+		}),
+		WantFinalists: []string{"world1 draft", "world2 sharp", "world3 sharp"},
+		WantChecked:   six,
+		WantJudged:    2,
+		WantCalls:     21,
+	}, { // Test 11: A preferred world that passes goes first, whatever its rank.
+		Replies:       testScript(map[string][]testReply{"scout": says(named)}),
+		Worlds:        []string{" boats "},
+		WantFinalists: []string{"boats sharp", "world1 sharp", "world2 sharp"},
+		WantChecked:   append([]string{"1 boats passed"}, six[:5]...),
+		WantPrompts:   map[string]string{"scout": "and keep it:\n- boats\n"},
+		WantJudged:    2,
+		WantCalls:     22,
+	}, { // Test 12: A preferred world that fails is not offered.
+		Replies: testScript(map[string][]testReply{
+			"scout": says(named), "gate/boats": says(testFailed()),
+		}),
+		Worlds:        []string{"boats"},
+		WantFinalists: sharp3,
+		WantChecked:   append([]string{"1 boats failed"}, six[:5]...),
+		WantJudged:    2,
+		WantCalls:     22,
+	}, { // Test 13: A preferred world the scout never finds costs a retry and a note.
+		Replies:       testScript(nil),
+		Worlds:        []string{"boats"},
+		WantFinalists: sharp3,
+		WantChecked:   six,
+		WantNotes: []string{"the scout missed a world you asked for: " +
+			`no image has the world "boats", exactly as written`},
+		WantJudged: 2,
+		WantCalls:  23,
+	}, { // Test 14: A skeleton with no turn gets one retry that names the problem.
+		Replies: testScript(map[string][]testReply{
+			"skeleton": {says(noTurn)[0], says(testSkeleton())[0]},
+		}),
+		WantFinalists: sharp3,
+		WantChecked:   six,
+		WantPrompts:   map[string]string{"skeleton": "could not be used: turn is empty."},
+		WantJudged:    2,
+		WantCalls:     23,
+	}, { // Test 15: A skeleton that never decodes ends the run.
+		Replies: testScript(map[string][]testReply{"skeleton": bad}), WantCalls: 2,
+		WantErrText: "skeleton step: the reply is not valid JSON", Want: ErrBadReply,
+	}, { // Test 16: A scout that fails in the first round ends the run.
+		Replies: testScript(map[string][]testReply{"scout": fail}), WantCalls: 2,
+		WantErrText: "scout step", Want: ErrModelCall,
+	}, { // Test 17: A scout that fails in the second round leaves the first round's drafts.
+		Replies: testScript(with(failGates(3, 4, 5, 6), map[string][]testReply{
+			"scout": {says(testScouted())[0], fail[0]},
+		})),
+		WantFinalists: []string{"world1 sharp", "world2 sharp"},
 		WantChecked: []string{
-			"1 cars unchecked", "1 kitchens unchecked", "1 construction unchecked",
-			"1 sports unchecked",
+			"1 world1 passed", "1 world2 passed", "1 world3 failed", "1 world4 failed",
+			"1 world5 failed", "1 world6 failed",
 		},
-		WantRounds:  1,
-		WantCalls:   9,
-		WantErrText: "every check in round 1 failed",
-		Want:        errTestModel,
-	}, { // Test 14: A final missing breaks_down twice falls back to the checked draft.
-		Replies:      testScript(t, map[string][]testReply{"final": {jsonReply(t, noBreak)}}),
-		Input:        in,
-		WantAnalogy:  testDraftAnalogy("cars"),
-		WantSkeleton: testSkeleton(),
-		WantChecked:  allKept,
-		WantPrompts: []promptWant{{
-			Step: StepFinal, Text: "could not be used: breaks_down is empty.",
-		}},
-		WantNote:   polishFailed + "incomplete analogy: final step: breaks_down is empty",
-		WantRounds: 1,
-		WantCalls:  11,
-	}, { // Test 15: A final missing breaks_down once is fixed by the retry.
-		Replies: testScript(t, map[string][]testReply{
-			"final": {jsonReply(t, noBreak), jsonReply(t, testAnalogy())},
+		WantNotes: []string{
+			"the second round of images failed: model call: scout step: test model failure",
+			"only 2 drafts passed the check, so there are fewer to show",
+		},
+		WantJudged: 2,
+		WantCalls:  21,
+	}, { // Test 18: Every draft failing ends the run.
+		Replies: testScript(map[string][]testReply{"draft/*": fail}), WantCalls: 8,
+		WantErrText: "every draft in round 1 failed: world1: model call", Want: ErrModelCall,
+	}, { // Test 19: A draft that opens like a lesson twice is skipped, and so is a failed gate.
+		Replies: testScript(map[string][]testReply{
+			"draft/world1": says(lesson), "gate/world2": fail,
 		}),
-		Input:        in,
-		WantAnalogy:  testFinal("cars"),
-		WantSkeleton: testSkeleton(),
-		WantChecked:  allKept,
-		WantRecheck:  "kept",
-		WantRounds:   1,
-		WantCalls:    12,
-	}, { // Test 16: A final that runs long twice is kept as it is, with a note.
-		Replies:      testScript(t, map[string][]testReply{"final": {jsonReply(t, long)}}),
-		Input:        in,
-		WantAnalogy:  longFinal,
-		WantSkeleton: testSkeleton(),
-		WantChecked:  allKept,
-		WantPrompts: []promptWant{{
-			Step: StepFinal, Text: "spoken has 4 sentences, and it needs two or three",
-		}, {
-			Step: StepRecheck, Text: "Spoken: " + long.Spoken + "\n",
-		}},
-		WantRecheck: "kept",
-		WantNote:    keptAsIs,
-		WantRounds:  1,
-		WantCalls:   12,
-	}, { // Test 17: A final reply that is not JSON twice falls back to the checked draft.
-		Replies:      testScript(t, map[string][]testReply{"final": {bad}}),
-		Input:        in,
-		WantAnalogy:  testDraftAnalogy("cars"),
-		WantSkeleton: testSkeleton(),
-		WantChecked:  allKept,
-		WantNote:     polishFailed + "bad model reply: final step: " + notJSON,
-		WantRounds:   1,
-		WantCalls:    11,
-	}, { // Test 18: A blank summary gives ErrNoSummary without a call.
-		Replies: testScript(t, nil),
-		Input:   Input{Summary: " \n\t "},
-		Want:    ErrNoSummary,
-	}, { // Test 19: One round only, so nothing kept means ErrNoFit after it.
-		Replies:      testScript(t, map[string][]testReply{"check/*": dropped}),
-		Input:        in,
-		Config:       Config{Rounds: 1},
-		WantSkeleton: testSkeleton(),
-		WantChecked:  allDropped,
-		WantRounds:   1,
-		WantCalls:    9,
-		WantErrText:  "closest was cars at fit 2: the chain runs backward",
-		Want:         ErrNoFit,
-	}, { // Test 20: Configured worlds are capped at MaxWorlds.
-		Replies:      testScript(t, nil),
-		Input:        in,
-		Config:       Config{Worlds: []string{"boats", "trains", "planes"}, MaxWorlds: 2},
-		WantAnalogy:  testFinal("boats"),
-		WantSkeleton: testSkeleton(),
-		WantChecked:  []string{"1 boats kept", "1 trains kept"},
-		WantRecheck:  "kept",
-		WantRounds:   1,
-		WantCalls:    7,
-	}, { // Test 21: No unused fallback world means no second round.
-		Replies:      testScript(t, map[string][]testReply{"check/*": dropped}),
-		Input:        in,
-		Config:       Config{FallbackWorlds: []string{"Cars", "sports"}},
-		WantSkeleton: testSkeleton(),
-		WantChecked:  allDropped,
-		WantRounds:   1,
-		WantCalls:    9,
-		Want:         ErrNoFit,
-	}, { // Test 22: A long final whose retry call fails is still kept, not thrown away.
-		Replies: testScript(t, map[string][]testReply{
-			"final": {jsonReply(t, long), fail},
+		WantFinalists: []string{"world3 sharp", "world4 sharp", "world5 sharp"},
+		WantChecked:   append([]string{"1 world2 unchecked"}, six[2:]...),
+		WantJudged:    2,
+		WantCalls:     22,
+	}, { // Test 20: A usable first reply survives a retry that fails.
+		Replies: testScript(map[string][]testReply{
+			"sharpen/world1": {says(long)[0], fail[0]},
 		}),
-		Input:        in,
-		WantAnalogy:  longFinal,
-		WantSkeleton: testSkeleton(),
-		WantChecked:  allKept,
-		WantRecheck:  "kept",
-		WantNote:     keptAsIs,
-		WantRounds:   1,
-		WantCalls:    12,
-	}, { // Test 23: A long final whose retry comes back with a part missing is still kept.
-		Replies: testScript(t, map[string][]testReply{
-			"final": {jsonReply(t, long), jsonReply(t, noBreak)},
-		}),
-		Input:        in,
-		WantAnalogy:  longFinal,
-		WantSkeleton: testSkeleton(),
-		WantChecked:  allKept,
-		WantRecheck:  "kept",
-		WantNote:     keptAsIs,
-		WantRounds:   1,
-		WantCalls:    12,
-	}, { // Test 24: A failed final call falls back to the checked draft, word for word.
-		Replies:      testScript(t, map[string][]testReply{"final": {fail}}),
-		Input:        in,
-		WantAnalogy:  testDraftAnalogy("cars"),
-		WantSkeleton: testSkeleton(),
-		WantChecked:  allKept,
-		WantNote:     polishFailed + "model call: final step: test model failure",
-		WantRounds:   1,
-		WantCalls:    10,
-	}, { // Test 25: A polished text that fails the re-check gives way to the checked draft.
-		Replies:      testScript(t, map[string][]testReply{"recheck": dropped}),
-		Input:        in,
-		Config:       Config{Worlds: []string{"boats", "trains"}},
-		WantAnalogy:  testDraftAnalogy("boats"),
-		WantSkeleton: testSkeleton(),
-		WantChecked:  []string{"1 boats kept", "1 trains kept"},
-		WantRecheck:  "dropped",
-		WantNote:     recheckNo + testProblem,
-		WantRounds:   1,
-		WantCalls:    7,
-	}, { // Test 26: A re-check call that fails gives way to the checked draft.
-		Replies:      testScript(t, map[string][]testReply{"recheck": {fail}}),
-		Input:        in,
-		WantAnalogy:  testDraftAnalogy("cars"),
-		WantSkeleton: testSkeleton(),
-		WantChecked:  allKept,
-		WantRecheck:  "unchecked",
-		WantNote:     recheckError + "model call: recheck step: test model failure",
-		WantRounds:   1,
-		WantCalls:    11,
-	}, { // Test 27: A re-check reply that is not JSON twice gives way to the checked draft.
-		Replies:      testScript(t, map[string][]testReply{"recheck": {bad}}),
-		Input:        in,
-		WantAnalogy:  testDraftAnalogy("cars"),
-		WantSkeleton: testSkeleton(),
-		WantChecked:  allKept,
-		WantRecheck:  "unchecked",
-		WantNote:     recheckError + "bad model reply: recheck step: " + notJSON,
-		WantRounds:   1,
-		WantCalls:    12,
-	}, { // Test 28: A re-check that names a problem and still passes keeps the polished text.
-		Replies:      testScript(t, map[string][]testReply{"recheck": {jsonReply(t, picky)}}),
-		Input:        in,
-		WantAnalogy:  testFinal("cars"),
-		WantSkeleton: testSkeleton(),
-		WantChecked:  allKept,
-		WantRecheck:  "kept",
-		WantRounds:   1,
-		WantCalls:    11,
-	}, { // Test 29: A failed model call carries ErrModelCall and names its step.
-		Replies:     testScript(t, map[string][]testReply{"skeleton": {fail}}),
-		Input:       in,
-		WantCalls:   1,
-		WantErrText: "model call: skeleton step: test model failure",
-		Want:        ErrModelCall,
+		WantFinalists: sharp3,
+		WantChecked:   six,
+		WantFirstNote: "kept as is: one_liner has 3 sentences, and the limit is 2",
+		WantJudged:    2,
+		WantCalls:     23,
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
 			t.Parallel()
 			model := newTestModel(test.Replies)
-			res, err := NewWithConfig(model, test.Config).Run(context.Background(), test.Input)
+			res, err := New(model).Run(context.Background(), Input{Summary: testSummary, Worlds: test.Worlds})
 			if !errors.Is(err, test.Want) {
 				t.Fatalf("got error %v, want %v", err, test.Want)
 			}
@@ -784,103 +582,37 @@ func TestRun(t *testing.T) {
 				t.Errorf("error %q does not contain %q", err, test.WantErrText)
 			}
 			empty := cmpopts.EquateEmpty()
-			if diff := cmp.Diff(test.WantAnalogy, res.Analogy, empty); diff != "" {
-				t.Errorf("analogy mismatch (-want +got):\n%s", diff)
+			if diff := cmp.Diff(test.WantFinalists, finalistLines(res.Finalists), empty); diff != "" {
+				t.Errorf("finalists mismatch (-want +got):\n%s", diff)
 			}
-			if diff := cmp.Diff(test.WantSkeleton, res.Skeleton, empty); diff != "" {
-				t.Errorf("skeleton mismatch (-want +got):\n%s", diff)
-			}
-			got := checkedLines(res.Checked)
-			if diff := cmp.Diff(test.WantChecked, got, empty); diff != "" {
+			if diff := cmp.Diff(test.WantChecked, checkedLines(res.Checked), empty); diff != "" {
 				t.Errorf("checked mismatch (-want +got):\n%s", diff)
 			}
-			if diff := cmp.Diff(test.WantRecheck, recheckLine(res.Recheck)); diff != "" {
-				t.Errorf("recheck mismatch (-want +got):\n%s", diff)
+			if diff := cmp.Diff(test.WantNotes, res.Notes, empty); diff != "" {
+				t.Errorf("notes mismatch (-want +got):\n%s", diff)
 			}
-			if res.Recheck != nil {
-				want := testCandidate().DecisionLine
-				if diff := cmp.Diff(want, res.Recheck.Candidate.DecisionLine); diff != "" {
-					t.Errorf("recheck decision line mismatch (-want +got):\n%s", diff)
+			for i, f := range res.Finalists {
+				want := ""
+				if i == 0 {
+					want = test.WantFirstNote
+				}
+				if diff := cmp.Diff(want, f.Note); diff != "" {
+					t.Errorf("finalist %d note mismatch (-want +got):\n%s", i, diff)
+				}
+				if !f.Verdict.Passed() {
+					t.Errorf("finalist %d has a verdict that did not pass: %+v", i, f.Verdict)
 				}
 			}
-			if diff := cmp.Diff(test.WantNote, res.Note); diff != "" {
-				t.Errorf("note mismatch (-want +got):\n%s", diff)
+			if diff := cmp.Diff(test.WantJudged, len(res.Judged)); diff != "" {
+				t.Errorf("judged mismatch (-want +got):\n%s", diff)
 			}
-			if diff := cmp.Diff(test.WantRounds, res.Rounds); diff != "" {
-				t.Errorf("rounds mismatch (-want +got):\n%s", diff)
-			}
-			if diff := cmp.Diff(test.WantCalls, model.callCount()); diff != "" {
+			if diff := cmp.Diff(test.WantCalls, len(model.requests)); diff != "" {
 				t.Errorf("calls mismatch (-want +got):\n%s", diff)
 			}
-			for _, want := range test.WantPrompts {
-				if !model.prompted(want) {
-					t.Errorf("no %s prompt for %q contains %q", want.Step, want.World, want.Text)
+			for key, want := range test.WantPrompts {
+				if !strings.Contains(strings.Join(model.prompts[key], "\n"), want) {
+					t.Errorf("no %s prompt contains %q:\n%s", key, want, model.prompts[key])
 				}
-			}
-			for _, absent := range test.WantAbsent {
-				if model.prompted(absent) {
-					t.Errorf("a %s prompt for %q contains %q",
-						absent.Step, absent.World, absent.Text)
-				}
-			}
-		})
-	}
-}
-
-// TestRunKeepRule checks each condition of the keep rule on its own: a verdict that fails
-// exactly one of them is dropped, and the fit floor sits exactly at MinFit.
-func TestRunKeepRule(t *testing.T) {
-	t.Parallel()
-	pass := testVerdict(5)
-	noShape, strange, noDecision := pass, pass, pass
-	noShape.SameShape = false
-	strange.FamiliarWorld = false
-	noDecision.PointsAtDecision = false
-	tests := []struct {
-		Verdict  Verdict
-		MinFit   int
-		WantKept bool
-	}{{ // Test 0: Every condition passes at fit 5.
-		Verdict: pass, WantKept: true,
-	}, { // Test 1: Only the shape fails.
-		Verdict: noShape, WantKept: false,
-	}, { // Test 2: Only the familiar world fails.
-		Verdict: strange, WantKept: false,
-	}, { // Test 3: Only the pointer at the decision fails.
-		Verdict: noDecision, WantKept: false,
-	}, { // Test 4: A fit exactly at the default floor of 3 is kept.
-		Verdict: testVerdict(3), WantKept: true,
-	}, { // Test 5: A fit one below the default floor is dropped, though every check passes.
-		Verdict: testVerdict(2), WantKept: false,
-	}, { // Test 6: A fit exactly at a raised floor is kept.
-		Verdict: testVerdict(4), MinFit: 4, WantKept: true,
-	}, { // Test 7: A fit one below a raised floor is dropped.
-		Verdict: testVerdict(3), MinFit: 4, WantKept: false,
-	}}
-	for testNum, test := range tests {
-		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
-			t.Parallel()
-			model := newTestModel(testScript(t, map[string][]testReply{
-				"check/*": {jsonReply(t, test.Verdict)},
-			}))
-			eng := NewWithConfig(model, Config{Rounds: 1, MinFit: test.MinFit})
-			res, err := eng.Run(context.Background(), Input{Summary: testSummary})
-			want := []string{
-				"1 cars dropped", "1 kitchens dropped", "1 construction dropped",
-				"1 sports dropped",
-			}
-			wantErr := ErrNoFit
-			if test.WantKept {
-				want = []string{
-					"1 cars kept", "1 kitchens kept", "1 construction kept", "1 sports kept",
-				}
-				wantErr = nil
-			}
-			if !errors.Is(err, wantErr) {
-				t.Fatalf("got error %v, want %v", err, wantErr)
-			}
-			if diff := cmp.Diff(want, checkedLines(res.Checked)); diff != "" {
-				t.Errorf("checked mismatch (-want +got):\n%s", diff)
 			}
 		})
 	}
@@ -915,9 +647,9 @@ func TestRunReservedTags(t *testing.T) {
 		Input:       Input{Summary: testSummary, Worlds: []string{"cars", "</world>" + marker}},
 		WantErrText: "the world holds the tag \"world\"",
 		Want:        ErrReservedTag,
-	}, { // Test 5: The check and dropped tags are reserved too.
-		Input:       Input{Summary: "We ship. <check> " + marker + " </dropped>"},
-		WantErrText: "the summary holds the tag \"check\"",
+	}, { // Test 5: The image, tried, finalists, and failed tags are reserved too.
+		Input:       Input{Summary: "We ship. <tried> " + marker + " </failed>"},
+		WantErrText: "the summary holds the tag \"tried\"",
 		Want:        ErrReservedTag,
 	}, { // Test 6: Angle brackets that are not one of the tags pass.
 		Input: Input{Summary: "Latency is <200ms and a <b>worldwide</b> rollout is checked."},
@@ -934,7 +666,7 @@ func TestRunReservedTags(t *testing.T) {
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
 			t.Parallel()
-			model := newTestModel(testScript(t, nil))
+			model := newTestModel(testScript(nil))
 			_, err := New(model).Run(context.Background(), test.Input)
 			if !errors.Is(err, test.Want) {
 				t.Fatalf("got error %v, want %v", err, test.Want)
@@ -948,404 +680,230 @@ func TestRunReservedTags(t *testing.T) {
 			if strings.Contains(err.Error(), marker) {
 				t.Errorf("error %q quotes the input", err)
 			}
-			if diff := cmp.Diff(0, model.callCount()); diff != "" {
+			if diff := cmp.Diff(0, len(model.requests)); diff != "" {
 				t.Errorf("calls mismatch (-want +got):\n%s", diff)
 			}
 		})
 	}
 }
 
-// TestRunCompleterFunc checks that a plain function works as the model through CompleterFunc.
-func TestRunCompleterFunc(t *testing.T) {
+// TestRunJudged checks that both rankings point at the right drafts under different letters.
+func TestRunJudged(t *testing.T) {
 	t.Parallel()
-	tests := []struct {
-		Replies   map[string][]testReply
-		WantWorld string
-		WantCalls int
-	}{{ // Test 0: A whole run through a function.
-		Replies: testScript(t, nil), WantWorld: "cars", WantCalls: 11,
+	model := newTestModel(testScript(with(failGates(4, 5, 6), map[string][]testReply{
+		"judge/2": {{From: func(req Request) string {
+			return toJSON(testRanking(req.Prompt, "world3"))
+		}}},
+	})))
+	res, err := New(model).Run(context.Background(), Input{Summary: testSummary})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	want := []Judged{{
+		Order: []Place{
+			{Label: "A", World: "world1", Draft: 0}, {Label: "B", World: "world2", Draft: 1},
+			{Label: "C", World: "world3", Draft: 2},
+		},
+		Note: "it lands harder",
+	}, {
+		Order: []Place{
+			{Label: "D", World: "world3", Draft: 2}, {Label: "F", World: "world1", Draft: 0},
+			{Label: "E", World: "world2", Draft: 1},
+		},
+		Note: "it lands harder",
 	}}
-	for testNum, test := range tests {
-		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
-			t.Parallel()
-			model := newTestModel(test.Replies)
-			res, err := New(CompleterFunc(model.Complete)).Run(
-				context.Background(), Input{Summary: testSummary})
-			if err != nil {
-				t.Fatalf("run: %v", err)
-			}
-			if diff := cmp.Diff(test.WantWorld, res.Analogy.World); diff != "" {
-				t.Errorf("world mismatch (-want +got):\n%s", diff)
-			}
-			if diff := cmp.Diff(test.WantCalls, model.callCount()); diff != "" {
-				t.Errorf("calls mismatch (-want +got):\n%s", diff)
-			}
-		})
+	if diff := cmp.Diff(want, res.Judged); diff != "" {
+		t.Errorf("mismatch (-want +got):\n%s", diff)
 	}
 }
 
-// TestRunEvents checks the progress events Run reports for each step and item, with the fit on
-// every kept and dropped event and nowhere else.
+// TestRunEvents checks the events a run reports.
 func TestRunEvents(t *testing.T) {
 	t.Parallel()
-	long := testAnalogy()
-	long.Spoken += " We should book it this week."
-	noBreak := testAnalogy()
-	noBreak.BreaksDown = ""
-	bad := testReply{Text: "{not json"}
-	const keptAsIs = "kept as is: spoken has 4 sentences, and it needs two or three"
 	tests := []struct {
-		Replies     map[string][]testReply
-		WantCounts  map[string]int
-		WantDropped []string
-		WantDetail  string
-		WantNote    string
-		Want        error
-	}{{ // Test 0: Every item succeeds.
-		Replies: testScript(t, nil),
+		Replies    map[string][]testReply
+		WantCounts map[string]int
+	}{{ // Test 0: Every step succeeds.
+		Replies: testScript(nil),
 		WantCounts: map[string]int{
-			"skeleton started": 1, "skeleton done": 1,
-			"draft started": 4, "draft done": 4,
-			"check started": 4, "check kept": 4,
-			"final started": 1, "final done": 1,
-			"recheck started": 1, "recheck kept": 1,
+			"skeleton started": 1, "skeleton done": 1, "scout started": 1, "scout done": 1,
+			"draft started": 6, "draft done": 6, "gate started": 6, "gate kept": 6,
+			"judge started": 2, "judge done": 2, "sharpen started": 3, "sharpen done": 3,
+			"recheck started": 3, "recheck kept": 3,
 		},
-	}, { // Test 1: A failed draft, a dropped check, and a long final that is kept.
-		Replies: testScript(t, map[string][]testReply{
-			"draft/kitchens": {bad},
-			"check/cars":     {jsonReply(t, testDropped())},
-			"final":          {jsonReply(t, long)},
-		}),
+	}, { // Test 1: One failure of each kind.
+		Replies: testScript(with(failGates(1), map[string][]testReply{
+			"draft/world2": {{Err: errTestModel}}, "gate/world3": {{Err: errTestModel}},
+			"judge/1": {{Err: errTestModel}}, "sharpen/world4": {{Err: errTestModel}},
+			"recheck/world5": says(testFailed()),
+		})),
 		WantCounts: map[string]int{
-			"skeleton started": 1, "skeleton done": 1,
-			"draft started": 4, "draft done": 3, "draft failed": 1,
-			"check started": 3, "check kept": 2, "check dropped": 1,
-			"final started": 1, "final done": 1,
-			"recheck started": 1, "recheck kept": 1,
+			"skeleton started": 1, "skeleton done": 1, "scout started": 1, "scout done": 1,
+			"draft started": 6, "draft done": 5, "draft failed": 1,
+			"gate started": 5, "gate kept": 3, "gate dropped": 1, "gate failed": 1,
+			"judge started": 2, "judge done": 1, "judge failed": 1,
+			"sharpen started": 3, "sharpen done": 2, "sharpen failed": 1,
+			"recheck started": 2, "recheck kept": 1, "recheck dropped": 1,
 		},
-		WantDropped: []string{"the chain runs backward"},
-		WantDetail:  keptAsIs,
-		WantNote:    keptAsIs,
-	}, { // Test 2: A failed skeleton.
-		Replies:    testScript(t, map[string][]testReply{"skeleton": {bad}}),
-		WantCounts: map[string]int{"skeleton started": 1, "skeleton failed": 1},
-		Want:       ErrBadReply,
-	}, { // Test 3: A failed final reports the failure and skips the re-check.
-		Replies: testScript(t, map[string][]testReply{"final": {jsonReply(t, noBreak)}}),
-		WantCounts: map[string]int{
-			"skeleton started": 1, "skeleton done": 1,
-			"draft started": 4, "draft done": 4,
-			"check started": 4, "check kept": 4,
-			"final started": 1, "final failed": 1,
-		},
-		WantNote: "polish failed, this is the checked draft: " +
-			"incomplete analogy: final step: breaks_down is empty",
-	}, { // Test 4: A polished text that fails the re-check is reported as dropped.
-		Replies: testScript(t, map[string][]testReply{
-			"recheck": {jsonReply(t, testDropped())},
-		}),
-		WantCounts: map[string]int{
-			"skeleton started": 1, "skeleton done": 1,
-			"draft started": 4, "draft done": 4,
-			"check started": 4, "check kept": 4,
-			"final started": 1, "final done": 1,
-			"recheck started": 1, "recheck dropped": 1,
-		},
-		WantDropped: []string{"the chain runs backward"},
-		WantNote: "the polished analogy did not pass its check, this is the checked draft: " +
-			"the chain runs backward",
-	}, { // Test 5: A re-check call that fails is reported as failed.
-		Replies: testScript(t, map[string][]testReply{"recheck": {{Err: errTestModel}}}),
-		WantCounts: map[string]int{
-			"skeleton started": 1, "skeleton done": 1,
-			"draft started": 4, "draft done": 4,
-			"check started": 4, "check kept": 4,
-			"final started": 1, "final done": 1,
-			"recheck started": 1, "recheck failed": 1,
-		},
-		WantNote: "the check of the polished analogy failed, this is the checked draft: " +
-			"model call: recheck step: test model failure",
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
 			t.Parallel()
-			events := &testEvents{}
-			eng := NewWithConfig(newTestModel(test.Replies), Config{Progress: events.add})
-			res, err := eng.Run(context.Background(), Input{Summary: testSummary})
-			if !errors.Is(err, test.Want) {
-				t.Fatalf("got error %v, want %v", err, test.Want)
-			}
+			var mu sync.Mutex
 			counts := map[string]int{}
-			var droppedDetails []string
-			detail := ""
-			for _, ev := range events.list {
+			open := map[Event]bool{}
+			eng := NewWithConfig(newTestModel(test.Replies), Config{Progress: func(ev Event) {
+				mu.Lock()
+				defer mu.Unlock()
 				counts[string(ev.Step)+" "+string(ev.Status)]++
-				item := ev.Step == StepDraft || ev.Step == StepCheck || ev.Step == StepRecheck
-				if item && (ev.Round < 1 || ev.World == "") {
-					t.Errorf("%s event lacks a round or world: %+v", ev.Step, ev)
+				if ev.Status == StatusDropped && ev.Detail != "talks down: "+testProblem {
+					t.Errorf("dropped detail %q", ev.Detail)
 				}
-				if !item && ev.Round != 0 {
-					t.Errorf("%s event has round %d, want 0", ev.Step, ev.Round)
+				id := Event{Step: ev.Step, World: ev.World, Round: ev.Round, Item: ev.Item}
+				if started := ev.Status == StatusStarted; started == open[id] {
+					t.Errorf("event out of order or shared by two calls: %+v", ev)
 				}
-				wantFit := 0
-				switch ev.Status {
-				case StatusKept:
-					wantFit = 4
-				case StatusDropped:
-					wantFit = 2
-					droppedDetails = append(droppedDetails, ev.Detail)
-				}
-				if diff := cmp.Diff(wantFit, ev.Fit); diff != "" {
-					t.Errorf("%s %s event fit mismatch (-want +got):\n%s", ev.Step, ev.Status, diff)
-				}
-				if ev.Step == StepFinal && ev.Status == StatusDone {
-					detail = ev.Detail
-				}
+				open[id] = ev.Status == StatusStarted
+			}})
+			if _, err := eng.Run(context.Background(), Input{Summary: testSummary}); err != nil {
+				t.Fatalf("run: %v", err)
 			}
 			if diff := cmp.Diff(test.WantCounts, counts); diff != "" {
 				t.Errorf("counts mismatch (-want +got):\n%s", diff)
 			}
-			empty := cmpopts.EquateEmpty()
-			if diff := cmp.Diff(test.WantDropped, droppedDetails, empty); diff != "" {
-				t.Errorf("dropped details mismatch (-want +got):\n%s", diff)
-			}
-			if diff := cmp.Diff(test.WantDetail, detail); diff != "" {
-				t.Errorf("final detail mismatch (-want +got):\n%s", diff)
-			}
-			if diff := cmp.Diff(test.WantNote, res.Note); diff != "" {
-				t.Errorf("note mismatch (-want +got):\n%s", diff)
-			}
 		})
 	}
 }
 
-// TestRunRequests checks that every request carries the system prompt, the schema of its
-// step's reply type, the summary inside its tags, and the audience inside its tags, and that
-// every step after the first carries the skeleton the first step pulled.
+// TestRunRequests checks that every request carries the system prompt, its step's schema, the
+// summary, and the audience, and that every step after the first carries what the skeleton
+// step found.
 func TestRunRequests(t *testing.T) {
 	t.Parallel()
-	system, err := render(systemTemplate, promptData{})
+	system, err := SystemPrompt()
 	if err != nil {
-		t.Fatalf("render system prompt: %v", err)
+		t.Fatalf("system prompt: %v", err)
 	}
-	schemas := map[Step]string{
-		StepSkeleton: string(schema.For(Skeleton{})),
-		StepDraft:    string(schema.For(Candidate{})),
-		StepCheck:    string(schema.For(Verdict{})),
-		StepFinal:    string(schema.For(Analogy{})),
-		StepRecheck:  string(schema.For(Verdict{})),
-	}
-	skeletonLines := []string{
-		"<skeleton>\nPlayers:\n- the team: patches the pipeline by hand\n",
-		"Decision: fund a rebuild of the pipeline or keep patching\n",
-		"Causal chain:\n1. the pipeline breaks\n2. the team patches it\n3. the patches pile up\n",
-	}
-	wantSteps := map[Step]int{
-		StepSkeleton: 1, StepDraft: 4, StepCheck: 4, StepFinal: 1, StepRecheck: 1,
+	schemas := map[Step]any{
+		StepSkeleton: Skeleton{}, StepScout: Scouted{}, StepDraft: Candidate{}, StepGate: Verdict{},
+		StepJudge: Ranking{}, StepSharpen: Candidate{}, StepRecheck: Verdict{},
 	}
 	tests := []struct {
-		Input        Input
+		Audience     string
 		WantAudience string
-		WantSteps    map[Step]int
-	}{{ // Test 0: The audience given is used.
-		Input:        Input{Summary: testSummary, Audience: "the board"},
-		WantAudience: "the board",
-		WantSteps:    wantSteps,
-	}, { // Test 1: A blank audience falls back to the default, and the summary is trimmed.
-		Input:        Input{Summary: "\n  " + testSummary + "  \n", Audience: "  "},
+	}{{ // Test 0: The audience given.
+		Audience: " the board ", WantAudience: "the board",
+	}, { // Test 1: No audience takes the default.
 		WantAudience: DefaultAudience,
-		WantSteps:    wantSteps,
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
 			t.Parallel()
-			model := newTestModel(testScript(t, nil))
-			if _, err := New(model).Run(context.Background(), test.Input); err != nil {
+			model := newTestModel(testScript(nil))
+			in := Input{Summary: "\n" + testSummary + " ", Audience: test.Audience}
+			if _, err := New(model).Run(context.Background(), in); err != nil {
 				t.Fatalf("run: %v", err)
 			}
-			wantSummary := "<summary>\n" + testSummary + "\n</summary>"
-			wantAudience := "<audience>\n" + test.WantAudience + "\n</audience>"
-			steps := map[Step]int{}
+			seen := map[Step]bool{}
 			for _, req := range model.requests {
-				steps[req.Step]++
-				if req.System == "" {
-					t.Errorf("%s request has no system prompt", req.Step)
+				seen[req.Step] = true
+				if req.System != system {
+					t.Errorf("%s request has another system prompt", req.Step)
 				}
-				if diff := cmp.Diff(system, req.System); diff != "" {
-					t.Errorf("%s system mismatch (-want +got):\n%s", req.Step, diff)
-				}
-				if diff := cmp.Diff(schemas[req.Step], string(req.Schema)); diff != "" {
+				if diff := cmp.Diff(string(schema.For(schemas[req.Step])), string(req.Schema)); diff != "" {
 					t.Errorf("%s schema mismatch (-want +got):\n%s", req.Step, diff)
 				}
-				for _, want := range []string{wantSummary, wantAudience} {
+				wants := []string{
+					"<summary>\n" + testSummary + "\n</summary>",
+					"<audience>\n" + test.WantAudience + "\n</audience>",
+				}
+				if req.Step != StepSkeleton {
+					wants = append(wants, testSkeleton().Turn)
+				}
+				for _, want := range wants {
 					if !strings.Contains(req.Prompt, want) {
 						t.Errorf("%s prompt lacks %q", req.Step, want)
 					}
 				}
-				if req.Step == StepSkeleton {
-					if strings.Contains(req.Prompt, "<skeleton>") {
-						t.Errorf("skeleton prompt holds a skeleton block:\n%s", req.Prompt)
-					}
-					continue
-				}
-				for _, want := range skeletonLines {
-					if !strings.Contains(req.Prompt, want) {
-						t.Errorf("%s prompt lacks the skeleton line %q:\n%s",
-							req.Step, want, req.Prompt)
-					}
-				}
 			}
-			if diff := cmp.Diff(test.WantSteps, steps); diff != "" {
-				t.Errorf("steps mismatch (-want +got):\n%s", diff)
+			if len(seen) != len(Steps()) {
+				t.Errorf("saw steps %v, want all of %v", seen, Steps())
 			}
 		})
 	}
 }
 
-// testWorldDraft returns a usable draft whose spoken line names world, so a prompt that holds
-// it can be told apart from a prompt that holds another world's draft.
-func testWorldDraft(world string) Candidate {
-	c := testCandidate()
-	c.Spoken = "The " + world + " draft says this and nothing else. It stops here."
-	return c
-}
-
-// TestRunCheckIsolation checks that each check sees exactly one candidate: its prompt holds one
-// analogy block and one world tag, the spoken line of its own draft, and no other draft's
-// line. The re-check sees only the polished text.
-func TestRunCheckIsolation(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		Worlds []string
-	}{{ // Test 0: The default worlds.
-		Worlds: []string{"cars", "kitchens", "construction", "sports"},
-	}, { // Test 1: Two worlds.
-		Worlds: []string{"boats", "trains"},
-	}}
-	for testNum, test := range tests {
-		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
-			t.Parallel()
-			script := map[string][]testReply{}
-			for _, w := range test.Worlds {
-				script["draft/"+w] = []testReply{jsonReply(t, testWorldDraft(w))}
-			}
-			model := newTestModel(testScript(t, script))
-			eng := NewWithConfig(model, Config{Worlds: test.Worlds})
-			if _, err := eng.Run(context.Background(), Input{Summary: testSummary}); err != nil {
-				t.Fatalf("run: %v", err)
-			}
-			checks := 0
-			for _, req := range model.requests {
-				if req.Step != StepCheck && req.Step != StepRecheck {
-					continue
-				}
-				if diff := cmp.Diff(1, strings.Count(req.Prompt, "<analogy>")); diff != "" {
-					t.Errorf("%s analogy block count mismatch (-want +got):\n%s", req.Step, diff)
-				}
-				if diff := cmp.Diff(1, strings.Count(req.Prompt, "<world>")); diff != "" {
-					t.Errorf("%s world tag count mismatch (-want +got):\n%s", req.Step, diff)
-				}
-				own := promptWorld(req.Prompt)
-				for _, w := range test.Worlds {
-					line := testWorldDraft(w).Spoken
-					has := strings.Contains(req.Prompt, line)
-					want := req.Step == StepCheck && w == own
-					if has != want {
-						t.Errorf("%s prompt for %s holds the %s draft: %t, want %t",
-							req.Step, own, w, has, want)
-					}
-				}
-				if req.Step == StepCheck {
-					checks++
-					continue
-				}
-				if !strings.Contains(req.Prompt, "Spoken: "+testAnalogy().Spoken+"\n") {
-					t.Errorf("recheck prompt lacks the polished text:\n%s", req.Prompt)
-				}
-			}
-			if diff := cmp.Diff(len(test.Worlds), checks); diff != "" {
-				t.Errorf("check count mismatch (-want +got):\n%s", diff)
-			}
-		})
-	}
-}
-
-// TestRunCanceled checks that Run stops and returns the context's error when it is canceled,
-// at every step. A cancel during the final step or the re-check is still a cancel, never a
-// fallback to the draft.
+// TestRunCanceled checks that a context canceled during any step ends the run with its error.
 func TestRunCanceled(t *testing.T) {
 	t.Parallel()
-	stop := []testReply{{Cancel: true}}
-	tests := []struct {
-		Replies   map[string][]testReply
-		Before    bool
-		WantCalls int
-	}{{ // Test 0: Canceled before Run starts.
-		Replies: testScript(t, nil), Before: true, WantCalls: 0,
-	}, { // Test 1: Canceled during the skeleton step.
-		Replies: testScript(t, map[string][]testReply{"skeleton": stop}), WantCalls: 1,
-	}, { // Test 2: Canceled during the first draft.
-		Replies: testScript(t, map[string][]testReply{"draft/cars": stop}), WantCalls: 2,
-	}, { // Test 3: Canceled during the second check.
-		Replies: testScript(t, map[string][]testReply{"check/kitchens": stop}), WantCalls: 7,
-	}, { // Test 4: Canceled during the final step.
-		Replies: testScript(t, map[string][]testReply{"final": stop}), WantCalls: 10,
-	}, { // Test 5: Canceled during the re-check.
-		Replies: testScript(t, map[string][]testReply{"recheck": stop}), WantCalls: 11,
-	}}
-	for testNum, test := range tests {
+	for testNum, key := range []string{
+		"skeleton", "scout", "draft/world3", "gate/world3", "judge/2", "sharpen/world2",
+		"recheck/world2",
+	} {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
 			t.Parallel()
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			model := newTestModel(test.Replies)
+			model := newTestModel(testScript(map[string][]testReply{key: {{Cancel: true}}}))
 			model.cancel = cancel
-			if test.Before {
-				cancel()
-			}
-			eng := NewWithConfig(model, Config{Workers: 1})
-			res, err := eng.Run(ctx, Input{Summary: testSummary})
+			res, err := New(model).Run(ctx, Input{Summary: testSummary})
 			if !errors.Is(err, context.Canceled) {
-				t.Fatalf("got error %v, want %v", err, context.Canceled)
+				t.Errorf("got error %v, want %v", err, context.Canceled)
 			}
-			if diff := cmp.Diff(Analogy{}, res.Analogy, cmpopts.EquateEmpty()); diff != "" {
-				t.Errorf("analogy mismatch (-want +got):\n%s", diff)
-			}
-			if diff := cmp.Diff("", res.Note); diff != "" {
-				t.Errorf("note mismatch (-want +got):\n%s", diff)
-			}
-			if diff := cmp.Diff(test.WantCalls, model.callCount()); diff != "" {
-				t.Errorf("calls mismatch (-want +got):\n%s", diff)
+			if len(res.Finalists) > 0 {
+				t.Errorf("got finalists %v, want none", finalistLines(res.Finalists))
 			}
 		})
 	}
 }
 
-// TestRunWorkers checks that Run never has more model calls in flight than Workers allows.
+// TestRunWorkers checks that a run never has more calls in progress than its worker cap.
 func TestRunWorkers(t *testing.T) {
 	t.Parallel()
-	worlds := []string{"cars", "kitchens", "construction", "sports", "boats", "trains"}
-	tests := []struct {
-		Workers int
-		WantMax int
-	}{{ // Test 0: One call at a time.
-		Workers: 1, WantMax: 1,
-	}, { // Test 1: Two calls at a time.
-		Workers: 2, WantMax: 2,
-	}, { // Test 2: Three calls at a time.
-		Workers: 3, WantMax: 3,
-	}}
-	for testNum, test := range tests {
+	for testNum, workers := range []int{1, 2, 6} {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
 			t.Parallel()
-			model := newTestModel(testScript(t, nil))
-			eng := NewWithConfig(model, Config{Worlds: worlds, Workers: test.Workers})
-			if _, err := eng.Run(context.Background(), Input{Summary: testSummary}); err != nil {
+			model := newTestModel(testScript(nil))
+			_, err := NewWithConfig(model, Config{Workers: workers}).
+				Run(context.Background(), Input{Summary: testSummary})
+			if err != nil {
 				t.Fatalf("run: %v", err)
 			}
-			if model.peak < 1 || model.peak > test.WantMax {
-				t.Errorf("peak of %d calls at once, want 1 to %d", model.peak, test.WantMax)
+			if model.peak > workers {
+				t.Errorf("peak of %d calls at once, want at most %d", model.peak, workers)
 			}
 		})
+	}
+}
+
+// TestSkeletonAndGate checks that the two steps that can run on their own make one call each,
+// and that both reject an empty summary.
+func TestSkeletonAndGate(t *testing.T) {
+	t.Parallel()
+	ctx, in := context.Background(), Input{Summary: testSummary}
+	model := newTestModel(testScript(map[string][]testReply{"gate/sea": says(testFailed())}))
+	eng := New(model)
+	sk, err := eng.Skeleton(ctx, in)
+	if err != nil {
+		t.Fatalf("skeleton: %v", err)
+	}
+	if diff := cmp.Diff(testSkeleton(), sk); diff != "" {
+		t.Errorf("skeleton mismatch (-want +got):\n%s", diff)
+	}
+	v, err := eng.Gate(ctx, in, sk, testCandidate("sea"))
+	if err != nil {
+		t.Fatalf("gate: %v", err)
+	}
+	if diff := cmp.Diff(testFailed(), v, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("verdict mismatch (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(2, len(model.requests)); diff != "" {
+		t.Errorf("calls mismatch (-want +got):\n%s", diff)
+	}
+	if _, err := eng.Skeleton(ctx, Input{Summary: " "}); !errors.Is(err, ErrNoSummary) {
+		t.Errorf("skeleton error %v, want %v", err, ErrNoSummary)
+	}
+	if _, err := eng.Gate(ctx, Input{}, sk, Candidate{}); !errors.Is(err, ErrNoSummary) {
+		t.Errorf("gate error %v, want %v", err, ErrNoSummary)
 	}
 }

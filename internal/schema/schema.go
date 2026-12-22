@@ -12,6 +12,13 @@ import (
 	"github.com/dcadolph/ferry/internal/jsonutil"
 )
 
+// Enumerated is a string type that takes only the values Enum lists. For describes such a type
+// as a string limited to those values.
+type Enumerated interface {
+	// Enum returns every value the type takes.
+	Enum() []string
+}
+
 // member is one key of a schema object with its value.
 type member struct {
 	// Key is the JSON key.
@@ -53,9 +60,10 @@ func (n node) MarshalJSON() ([]byte, error) {
 // outputs accept. A struct becomes an object that lists and requires every field, in field
 // order, and allows no other properties. Claude writes a reply's fields in that order, so a
 // field that others depend on belongs above them in the struct. Field names come from json
-// tags, and a desc tag becomes the field's description. Pointers are described by the value
-// they point at. For panics on a type it cannot describe, such as a map, an interface, a
-// channel, or a recursive struct, because passing one is a developer error.
+// tags, and a desc tag becomes the field's description. An Enumerated string lists its values.
+// Pointers are described by the value they point at. For panics on a type it cannot describe,
+// such as a map, an interface, a channel, or a recursive struct, because passing one is a
+// developer error.
 func For(v any) json.RawMessage {
 	if v == nil {
 		panic("schema.For: nil value")
@@ -79,7 +87,11 @@ func typeSchema(t reflect.Type, desc string, open map[reflect.Type]bool) node {
 	}
 	switch t.Kind() {
 	case reflect.String:
-		return described("string", desc)
+		n := described("string", desc)
+		if e, ok := reflect.Zero(t).Interface().(Enumerated); ok {
+			n = append(n, member{"enum", e.Enum()})
+		}
+		return n
 	case reflect.Bool:
 		return described("boolean", desc)
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,

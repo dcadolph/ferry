@@ -4,120 +4,94 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
-
-	"github.com/dcadolph/ferry/internal/util"
+	"unicode/utf8"
 )
 
-// pick returns the index of the winning kept candidate in checked, or -1 when none was kept.
-// A preferred world beats any other, earlier preferred worlds first. After that the higher fit
-// wins, then the earlier round, then the earlier draft.
-func pick(checked []Checked, preferred []string) int {
-	rank := make(map[string]int, len(preferred))
-	for i, w := range preferred {
-		rank[worldKey(w)] = i
-	}
-	preference := func(c Checked) int {
-		if i, ok := rank[worldKey(c.Candidate.World)]; ok {
-			return i
-		}
-		return len(preferred)
-	}
-	var kept []int
+// finalists is how many comparisons a run offers, and how many drafts have to pass before it
+// stops looking for more.
+const finalists = 3
+
+// passing returns the indexes of the drafts in checked that passed the gate.
+func passing(checked []Checked) []int {
+	var out []int
 	for i, c := range checked {
-		if c.Kept {
-			kept = append(kept, i)
+		if c.Verdict.Passed() {
+			out = append(out, i)
 		}
 	}
-	if len(kept) == 0 {
-		return -1
+	return out
+}
+
+// pick returns the indexes in checked of the drafts to offer, best first, out of the ones that
+// passed. A draft from a preferred world comes before any other, earlier preferred worlds first.
+// After that the lowest sum of the judges' ranks wins, then the shorter one-liner, then the
+// earlier draft. With no rankings the order is the order of the drafts, which is the scout's.
+// The last place goes to the best remaining draft whose move is not shown yet, unless a
+// preferred world has earned it or every move is already shown.
+func pick(checked []Checked, judged []Judged, preferred []string) []int {
+	order := passing(checked)
+	sum := map[int]int{}
+	for _, j := range judged {
+		for rank, place := range j.Order {
+			sum[place.Draft] += rank
+		}
 	}
-	return slices.MinFunc(kept, func(a, b int) int {
-		ca, cb := checked[a], checked[b]
+	preference := func(i int) int {
+		at := slices.IndexFunc(preferred, func(w string) bool {
+			return worldKey(w) == worldKey(checked[i].Candidate.World)
+		})
+		if at < 0 {
+			return len(preferred)
+		}
+		return at
+	}
+	length := func(i int) int {
+		if len(judged) == 0 {
+			return 0
+		}
+		return utf8.RuneCountInString(checked[i].Candidate.OneLiner)
+	}
+	slices.SortFunc(order, func(a, b int) int {
 		return cmp.Or(
-			cmp.Compare(preference(ca), preference(cb)),
-			cmp.Compare(cb.Verdict.Fit, ca.Verdict.Fit),
-			cmp.Compare(ca.Round, cb.Round),
+			cmp.Compare(preference(a), preference(b)),
+			cmp.Compare(sum[a], sum[b]),
+			cmp.Compare(length(a), length(b)),
 			cmp.Compare(a, b),
 		)
 	})
+	if len(order) <= finalists {
+		return order
+	}
+	top, rest := order[:finalists-1], order[finalists-1:]
+	last := rest[0]
+	if preference(last) == len(preferred) {
+		fresh := slices.IndexFunc(rest, func(i int) bool {
+			return !slices.ContainsFunc(top, func(t int) bool {
+				return checked[t].Candidate.Move == checked[i].Candidate.Move
+			})
+		})
+		if fresh >= 0 {
+			last = rest[fresh]
+		}
+	}
+	return append(slices.Clone(top), last)
 }
 
-// closest returns the index of the checked candidate that came nearest to being kept, or -1
-// when no check returned a verdict. It counts the checks each candidate passed, then compares
-// fit, then draft order. A check that failed leaves the fit at zero and never counts.
-func closest(checked []Checked, minFit int) int {
-	var rated []int
+// noFit returns ErrNoFit naming the draft that came closest, the one with the fewest failures,
+// and what held it back. Drafts that got no verdict never count.
+func noFit(checked []Checked) error {
+	best := -1
 	for i, c := range checked {
-		if c.Verdict.Fit >= lowestFit {
-			rated = append(rated, i)
-		}
-	}
-	if len(rated) == 0 {
-		return -1
-	}
-	return slices.MinFunc(rated, func(a, b int) int {
-		va, vb := checked[a].Verdict, checked[b].Verdict
-		return cmp.Or(
-			cmp.Compare(passed(vb, minFit), passed(va, minFit)),
-			cmp.Compare(vb.Fit, va.Fit),
-			cmp.Compare(a, b),
-		)
-	})
-}
-
-// passed counts the checks v passes.
-func passed(v Verdict, minFit int) int {
-	n := 0
-	for _, ok := range []bool{v.SameShape, v.FamiliarWorld, v.PointsAtDecision, v.Fit >= minFit} {
-		if ok {
-			n++
-		}
-	}
-	return n
-}
-
-// firstProblem returns the first problem the checker named or, when it named none, the first
-// check v fails. It returns "" for a verdict with nothing wrong.
-func firstProblem(v Verdict, minFit int) string {
-	switch {
-	case len(v.Problems) > 0:
-		return v.Problems[0]
-	case !v.SameShape:
-		return "the cause and effect do not match the real situation"
-	case !v.FamiliarWorld:
-		return "the audience may not know this world"
-	case !v.PointsAtDecision:
-		return "it does not point at the decision"
-	case v.Fit < minFit:
-		return fmt.Sprintf("fit %d is below the minimum of %d", v.Fit, minFit)
-	default:
-		return ""
-	}
-}
-
-// droppedReasons returns one line for each candidate in checked that got a verdict and was
-// dropped: its world, its spoken text on one line, and its first problem. The spoken text is
-// there because the problem names parts of an analogy a later draft has never seen.
-func droppedReasons(checked []Checked, minFit int) []string {
-	var reasons []string
-	for _, c := range checked {
-		if c.Kept || c.Verdict.Fit < lowestFit {
+		if c.Verdict.Conclusion == "" {
 			continue
 		}
-		reasons = append(reasons, fmt.Sprintf(`%s: "%s" was dropped because %s`,
-			c.Candidate.World, util.CollapseSpace(c.Candidate.Spoken),
-			firstProblem(c.Verdict, minFit)))
+		if best < 0 || len(c.Verdict.Fails) < len(checked[best].Verdict.Fails) {
+			best = i
+		}
 	}
-	return reasons
-}
-
-// noFit returns ErrNoFit naming the candidate that came closest and what held it back.
-func noFit(checked []Checked, minFit int) error {
-	i := closest(checked, minFit)
-	if i < 0 {
+	if best < 0 {
 		return fmt.Errorf("%w: no check returned a verdict", ErrNoFit)
 	}
-	c := checked[i]
-	return fmt.Errorf("%w: closest was %s at fit %d: %s",
-		ErrNoFit, c.Candidate.World, c.Verdict.Fit, firstProblem(c.Verdict, minFit))
+	c := checked[best]
+	return fmt.Errorf("%w: closest was %s: %s", ErrNoFit, c.Candidate.World, c.Verdict.Reason())
 }

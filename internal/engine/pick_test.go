@@ -9,175 +9,72 @@ import (
 	"github.com/google/go-cmp/cmp/cmpopts"
 )
 
-// testChecked returns a checked candidate from world in round, with a passing verdict at fit.
-func testChecked(world string, round, fit int, kept bool) Checked {
+// testChecked returns a draft from world that makes move, says line, and passed the gate.
+func testChecked(world string, move Move, line string) Checked {
 	return Checked{
-		Candidate: Candidate{World: world},
-		Verdict:   Verdict{SameShape: true, FamiliarWorld: true, PointsAtDecision: true, Fit: fit},
-		Kept:      kept,
-		Round:     round,
+		Candidate: Candidate{World: world, Move: move, OneLiner: line},
+		Verdict:   Verdict{Conclusion: "we have to act"},
 	}
 }
 
-// TestPick checks that the winner is chosen by preference, fit, round, and draft order.
+// testJudged returns a ranking that puts the drafts in order, best first.
+func testJudged(order ...int) Judged {
+	var j Judged
+	for _, draft := range order {
+		j.Order = append(j.Order, Place{Draft: draft})
+	}
+	return j
+}
+
+// TestPick checks which drafts are offered and in what order.
 func TestPick(t *testing.T) {
 	t.Parallel()
+	four := []Checked{
+		testChecked("sea", MoveTrap, "aaaa"), testChecked("crime", MoveTrap, "aaaa"),
+		testChecked("farming", MoveTrap, "aaaa"), testChecked("war", MoveBind, "aaaa"),
+	}
+	failed := testChecked("sleep", MoveBind, "a")
+	failed.Verdict.Fails = []Fail{FailBorrowed}
 	tests := []struct {
 		In         []Checked
+		Judged     []Judged
 		Preferred  []string
-		WantResult int
-	}{{ // Test 0: Nothing checked.
-		In: nil, WantResult: -1,
-	}, { // Test 1: Nothing kept.
-		In:         []Checked{testChecked("cars", 1, 5, false)},
-		WantResult: -1,
-	}, { // Test 2: The higher fit wins.
-		In:         []Checked{testChecked("cars", 1, 3, true), testChecked("sports", 1, 5, true)},
-		WantResult: 1,
-	}, { // Test 3: A preferred world beats a higher fit.
-		In: []Checked{
-			testChecked("cars", 1, 5, true), testChecked("gardening", 1, 3, true),
-		},
-		Preferred:  []string{"gardening"},
-		WantResult: 1,
-	}, { // Test 4: The earlier preferred world wins, whatever the fit.
-		In: []Checked{
-			testChecked("boats", 1, 5, true), testChecked("trains", 1, 3, true),
-		},
-		Preferred:  []string{"trains", "boats"},
-		WantResult: 1,
-	}, { // Test 5: Preferred worlds match without regard to case.
-		In:         []Checked{testChecked("cars", 1, 5, true), testChecked("Boats", 1, 3, true)},
-		Preferred:  []string{"boats"},
-		WantResult: 1,
-	}, { // Test 6: An unkept preferred world does not win.
-		In:         []Checked{testChecked("boats", 1, 5, false), testChecked("cars", 1, 3, true)},
-		Preferred:  []string{"boats"},
-		WantResult: 1,
-	}, { // Test 7: A fit tie goes to the earlier round.
-		In:         []Checked{testChecked("cars", 2, 4, true), testChecked("sports", 1, 4, true)},
-		WantResult: 1,
-	}, { // Test 8: A full tie goes to the earlier draft.
-		In:         []Checked{testChecked("cars", 1, 4, true), testChecked("sports", 1, 4, true)},
-		WantResult: 0,
-	}}
-	for testNum, test := range tests {
-		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
-			t.Parallel()
-			if diff := cmp.Diff(test.WantResult, pick(test.In, test.Preferred)); diff != "" {
-				t.Errorf("mismatch (-want +got):\n%s", diff)
-			}
-		})
-	}
-}
-
-// TestClosest checks which dropped candidate counts as nearest to being kept.
-func TestClosest(t *testing.T) {
-	t.Parallel()
-	shapeOnly := Checked{Verdict: Verdict{SameShape: true, Fit: 2}}
-	twoChecks := Checked{Verdict: Verdict{SameShape: true, FamiliarWorld: true, Fit: 1}}
-	unchecked := Checked{Verdict: Verdict{Problems: []string{"no verdict: boom"}}}
-	tests := []struct {
-		In         []Checked
-		WantResult int
-	}{{ // Test 0: Nothing checked.
-		In: nil, WantResult: -1,
-	}, { // Test 1: Failed checks never count.
-		In: []Checked{unchecked, unchecked}, WantResult: -1,
-	}, { // Test 2: More checks passed beats a higher fit.
-		In: []Checked{shapeOnly, twoChecks}, WantResult: 1,
-	}, { // Test 3: With equal checks passed, the higher fit wins.
-		In: []Checked{
-			{Verdict: Verdict{SameShape: true, Fit: 1}}, shapeOnly,
-		},
-		WantResult: 1,
-	}, { // Test 4: A full tie goes to the earlier draft, and failed checks are skipped.
-		In: []Checked{unchecked, shapeOnly, shapeOnly}, WantResult: 1,
-	}}
-	for testNum, test := range tests {
-		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
-			t.Parallel()
-			if diff := cmp.Diff(test.WantResult, closest(test.In, 3)); diff != "" {
-				t.Errorf("mismatch (-want +got):\n%s", diff)
-			}
-		})
-	}
-}
-
-// TestFirstProblem checks the problem named for a verdict.
-func TestFirstProblem(t *testing.T) {
-	t.Parallel()
-	pass := Verdict{SameShape: true, FamiliarWorld: true, PointsAtDecision: true, Fit: 4}
-	tests := []struct {
-		In         Verdict
-		WantResult string
-	}{{ // Test 0: The checker's first problem comes first.
-		In:         Verdict{Fit: 1, Problems: []string{"the leak is visible", "too long"}},
-		WantResult: "the leak is visible",
-	}, { // Test 1: A shape failure with no listed problem.
-		In:         Verdict{FamiliarWorld: true, PointsAtDecision: true, Fit: 4},
-		WantResult: "the cause and effect do not match the real situation",
-	}, { // Test 2: An unfamiliar world with no listed problem.
-		In:         Verdict{SameShape: true, PointsAtDecision: true, Fit: 4},
-		WantResult: "the audience may not know this world",
-	}, { // Test 3: No pointer at the decision with no listed problem.
-		In:         Verdict{SameShape: true, FamiliarWorld: true, Fit: 4},
-		WantResult: "it does not point at the decision",
-	}, { // Test 4: A low fit with no listed problem.
-		In:         Verdict{SameShape: true, FamiliarWorld: true, PointsAtDecision: true, Fit: 2},
-		WantResult: "fit 2 is below the minimum of 3",
-	}, { // Test 5: Nothing wrong.
-		In: pass, WantResult: "",
-	}}
-	for testNum, test := range tests {
-		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
-			t.Parallel()
-			if diff := cmp.Diff(test.WantResult, firstProblem(test.In, 3)); diff != "" {
-				t.Errorf("mismatch (-want +got):\n%s", diff)
-			}
-		})
-	}
-}
-
-// TestDroppedReasons checks the lines that tell later rounds why drafts were dropped.
-func TestDroppedReasons(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		In         []Checked
-		WantResult []string
+		WantResult []int
 	}{{ // Test 0: Nothing checked.
 		In: nil, WantResult: nil,
-	}, { // Test 1: Kept and unchecked candidates give no reason.
+	}, { // Test 1: A draft that failed or got no verdict is never offered.
+		In: []Checked{failed, {}, four[0]}, WantResult: []int{2},
+	}, { // Test 2: The lowest sum of ranks wins.
+		In: four[:3], Judged: []Judged{testJudged(2, 0, 1), testJudged(2, 1, 0)},
+		WantResult: []int{2, 0, 1},
+	}, { // Test 3: A tie goes to the shorter one-liner.
 		In: []Checked{
-			testChecked("cars", 1, 4, true),
-			{Candidate: Candidate{World: "sports"}, Verdict: Verdict{Problems: []string{"x"}}},
+			testChecked("sea", MoveTrap, "longer"), testChecked("crime", MoveTrap, "short"),
 		},
-		WantResult: nil,
-	}, { // Test 2: Each dropped candidate gives its world, what it said, and its first problem.
+		Judged:     []Judged{testJudged(0, 1), testJudged(1, 0)},
+		WantResult: []int{1, 0},
+	}, { // Test 4: The third place goes to a move not shown yet, past a better rank.
+		In: four, Judged: []Judged{testJudged(0, 1, 2, 3), testJudged(0, 1, 2, 3)},
+		WantResult: []int{0, 1, 3},
+	}, { // Test 5: With no new move left, the third place goes to the next best.
+		In:     append([]Checked{testChecked("sleep", MoveTrap, "aaaa")}, four[:3]...),
+		Judged: []Judged{testJudged(3, 2, 1, 0)}, WantResult: []int{3, 2, 1},
+	}, { // Test 6: Preferred worlds go first in the order asked, without regard to case.
+		In: four, Judged: []Judged{testJudged(0, 1, 2, 3)}, Preferred: []string{"Farming", "crime"},
+		WantResult: []int{2, 1, 3},
+	}, { // Test 7: A preferred world keeps the third place from a new move.
+		In: four, Judged: []Judged{testJudged(3, 2, 1, 0)},
+		Preferred: []string{"sea", "crime", "farming"}, WantResult: []int{0, 1, 2},
+	}, { // Test 8: With no ranking the scout's order stands, whatever the length.
 		In: []Checked{
-			{
-				Candidate: Candidate{World: "cars", Spoken: "We top off the oil. It leaks."},
-				Verdict:   testDropped(),
-			},
-			testChecked("kitchens", 1, 2, false),
+			testChecked("sea", MoveTrap, "longer"), testChecked("crime", MoveTrap, "short"),
 		},
-		WantResult: []string{
-			`cars: "We top off the oil. It leaks." was dropped because the chain runs backward`,
-			`kitchens: "" was dropped because fit 2 is below the minimum of 3`,
-		},
-	}, { // Test 3: Line breaks in the spoken text collapse, so each reason stays on one line.
-		In: []Checked{{
-			Candidate: Candidate{World: "sports", Spoken: " We drop\nthe baton.  Every lap. "},
-			Verdict:   testDropped(),
-		}},
-		WantResult: []string{
-			`sports: "We drop the baton. Every lap." was dropped because the chain runs backward`,
-		},
+		WantResult: []int{0, 1},
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
 			t.Parallel()
-			got := droppedReasons(test.In, 3)
+			got := pick(test.In, test.Judged, test.Preferred)
 			if diff := cmp.Diff(test.WantResult, got, cmpopts.EquateEmpty()); diff != "" {
 				t.Errorf("mismatch (-want +got):\n%s", diff)
 			}
@@ -188,32 +85,32 @@ func TestDroppedReasons(t *testing.T) {
 // TestNoFit checks the ErrNoFit message.
 func TestNoFit(t *testing.T) {
 	t.Parallel()
+	two := Verdict{
+		Conclusion: "c", Fails: []Fail{FailTalksDown, FailEasyOut}, Problems: []string{"a lesson"},
+	}
+	one := Verdict{Conclusion: "c", Fails: []Fail{FailSameProblem}}
+	unchecked := Checked{Verdict: Verdict{Problems: []string{"no verdict: boom"}}}
 	tests := []struct {
 		In          []Checked
 		WantMessage string
-		Want        error
 	}{{ // Test 0: No verdict at all.
-		In:          nil,
-		WantMessage: "no analogy fit: no check returned a verdict",
-		Want:        ErrNoFit,
-	}, { // Test 1: The closest candidate is named with its first problem.
+		In: []Checked{unchecked}, WantMessage: "no analogy fit: no check returned a verdict",
+	}, { // Test 1: The draft with the fewest failures is named.
 		In: []Checked{
-			{Candidate: Candidate{World: "cars"}, Verdict: testDropped()},
-			{
-				Candidate: Candidate{World: "kitchens"},
-				Verdict:   Verdict{SameShape: true, FamiliarWorld: true, Fit: 2},
-			},
+			unchecked, {Candidate: Candidate{World: "sea"}, Verdict: two},
+			{Candidate: Candidate{World: "crime"}, Verdict: one},
 		},
-		WantMessage: "no analogy fit: closest was kitchens at fit 2: " +
-			"it does not point at the decision",
-		Want: ErrNoFit,
+		WantMessage: "no analogy fit: closest was crime: same problem",
+	}, { // Test 2: The reason carries every failure and the first problem.
+		In:          []Checked{{Candidate: Candidate{World: "sea"}, Verdict: two}},
+		WantMessage: "no analogy fit: closest was sea: talks down, easy out: a lesson",
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
 			t.Parallel()
-			err := noFit(test.In, 3)
-			if !errors.Is(err, test.Want) {
-				t.Fatalf("got error %v, want %v", err, test.Want)
+			err := noFit(test.In)
+			if !errors.Is(err, ErrNoFit) {
+				t.Fatalf("got error %v, want %v", err, ErrNoFit)
 			}
 			if diff := cmp.Diff(test.WantMessage, err.Error()); diff != "" {
 				t.Errorf("mismatch (-want +got):\n%s", diff)

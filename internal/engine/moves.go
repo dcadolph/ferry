@@ -1,0 +1,87 @@
+package engine
+
+import (
+	"slices"
+	"strings"
+)
+
+// Move is what a comparison does to the listener.
+type Move string
+
+// Moves a comparison can make.
+const (
+	// MoveTrap shows that the choice that feels free or safe is the one that costs.
+	MoveTrap Move = "trap"
+	// MoveAbsurdity moves the same reasoning somewhere it is plainly ridiculous.
+	MoveAbsurdity Move = "absurdity"
+	// MoveUnmask shows that a thing is not what its name or its wrapping says.
+	MoveUnmask Move = "unmask"
+	// MoveBind shows why the obvious fix is not available.
+	MoveBind Move = "bind"
+	// MoveDanger makes a quiet or far off risk felt now.
+	MoveDanger Move = "danger"
+	// MoveSmallAsk makes the request look as small as it is beside what it protects.
+	MoveSmallAsk Move = "small_ask"
+)
+
+// Enum returns every move.
+func (Move) Enum() []string {
+	return []string{
+		string(MoveTrap), string(MoveAbsurdity), string(MoveUnmask), string(MoveBind),
+		string(MoveDanger), string(MoveSmallAsk),
+	}
+}
+
+// Label returns m in words for a person, e.g. "small ask".
+func (m Move) Label() string {
+	return strings.ReplaceAll(string(m), "_", " ")
+}
+
+// known reports whether m is one of the moves.
+func (m Move) known() bool {
+	return slices.Contains(m.Enum(), string(m))
+}
+
+// Fail is a reason a comparison is not safe to say.
+type Fail string
+
+// Reasons the gate can give.
+const (
+	// FailWrongEnding means the image leads to a different choice from the real decision.
+	FailWrongEnding Fail = "wrong_ending"
+	// FailFalseBelief means the listener would come away believing something untrue.
+	FailFalseBelief Fail = "false_belief"
+	// FailEasyOut means the image has an escape that the real situation lacks.
+	FailEasyOut Fail = "easy_out"
+	// FailShrinksStakes means the loss in the image is smaller than the real one.
+	FailShrinksStakes Fail = "shrinks_stakes"
+	// FailSameProblem means the image is the real trouble moved to a new place.
+	FailSameProblem Fail = "same_problem"
+	// FailTalksDown means it sounds like a lesson or makes the listener look like a fool.
+	FailTalksDown Fail = "talks_down"
+	// FailNeedsSetup means the audience would not already have the scene in mind.
+	FailNeedsSetup Fail = "needs_setup"
+	// FailBorrowed means it is a famous line, a saying, or a stock comparison.
+	FailBorrowed Fail = "borrowed"
+	// FailWrongRoom means it could hurt someone in the audience or cost the speaker respect.
+	FailWrongRoom Fail = "wrong_room"
+)
+
+// Enum returns every reason.
+func (Fail) Enum() []string {
+	return []string{
+		string(FailWrongEnding), string(FailFalseBelief), string(FailEasyOut),
+		string(FailShrinksStakes), string(FailSameProblem), string(FailTalksDown),
+		string(FailNeedsSetup), string(FailBorrowed), string(FailWrongRoom),
+	}
+}
+
+// Label returns f in words for a person, e.g. "talks down".
+func (f Fail) Label() string {
+	return strings.ReplaceAll(string(f), "_", " ")
+}
+
+// known reports whether f is one of the reasons.
+func (f Fail) known() bool {
+	return slices.Contains(f.Enum(), string(f))
+}

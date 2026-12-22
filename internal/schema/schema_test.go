@@ -13,6 +13,12 @@ import (
 // testWord is a named string type.
 type testWord string
 
+// testChoice is a string type that lists its values.
+type testChoice string
+
+// Enum returns the values testChoice takes.
+func (testChoice) Enum() []string { return []string{"yes", "no"} }
+
 // testInner is a small struct nested inside testOuter.
 type testInner struct {
 	// Label is a plain string field with a description.
@@ -154,6 +160,9 @@ func TestFor(t *testing.T) {
 		WantResult: `{"type":"object","properties":{"note":{"type":"string",` +
 			`"description":"Use <b> & \"quotes\"."}},"required":["note"],` +
 			`"additionalProperties":false}`,
+	}, { // Test 13: A string type that lists its values is limited to them, inside a list too.
+		In:         []testChoice{},
+		WantResult: `{"type":"array","items":{"type":"string","enum":["yes","no"]}}`,
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {

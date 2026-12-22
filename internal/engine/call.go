@@ -38,25 +38,41 @@ func (r *run) send(ctx context.Context, step Step, data promptData, out any) (st
 }
 
 // ask sends the request for step and decodes the reply into a T, which clean tidies and checks.
-// A reply that does not decode, or that clean finds a problem with, gets one corrective retry
-// that names the problem. A second bad reply is ErrBadReply.
-func ask[T any](ctx context.Context, r *run, step Step, data promptData, clean func(*T) string) (T, error) {
-	var zero T
+// A reply that does not decode, or that clean finds a flaw in, gets one corrective retry that
+// names the flaws. When the retry does no better, a reply with only soft flaws is returned
+// anyway, with those flaws in words, and so is a usable first reply when the retry itself fails.
+// With no usable reply, the error is ErrBadReply.
+func ask[T any](ctx context.Context, r *run, step Step, data promptData, clean func(*T) flaws) (T, string, error) {
+	var (
+		usable T
+		soft   string
+		found  bool
+	)
 	for range attempts {
 		var v T
 		problem, err := r.send(ctx, step, data, &v)
 		if err != nil {
-			return zero, err
+			if found && ctx.Err() == nil {
+				break
+			}
+			return usable, "", err
 		}
 		if problem == "" {
-			problem = clean(&v)
-		}
-		if problem == "" {
-			return v, nil
+			f := clean(&v)
+			if f.none() {
+				return v, "", nil
+			}
+			problem = f.text()
+			if len(f.hard) == 0 {
+				usable, soft, found = v, problem, true
+			}
 		}
 		data.Problem = problem
 	}
-	return zero, fmt.Errorf("%w: %s step: %s", ErrBadReply, step, data.Problem)
+	if !found {
+		return usable, "", fmt.Errorf("%w: %s step: %s", ErrBadReply, step, data.Problem)
+	}
+	return usable, soft, nil
 }
 
 // each calls fn for every index below n, running at most workers calls at once. It stops

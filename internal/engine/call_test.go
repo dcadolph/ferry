@@ -25,12 +25,14 @@ func TestReplySchemas(t *testing.T) {
 		WantObjects int
 	}{{ // Test 0: The skeleton reply and its players.
 		In: Skeleton{}, WantObjects: 2,
-	}, { // Test 1: The draft reply and its mappings.
+	}, { // Test 1: The draft and sharpen reply and its mappings.
 		In: Candidate{}, WantObjects: 2,
-	}, { // Test 2: The check reply.
+	}, { // Test 2: The gate reply.
 		In: Verdict{}, WantObjects: 1,
-	}, { // Test 3: The final reply and its mappings.
-		In: Analogy{}, WantObjects: 2,
+	}, { // Test 3: The scout reply and its images.
+		In: Scouted{}, WantObjects: 2,
+	}, { // Test 4: The judge reply.
+		In: Ranking{}, WantObjects: 1,
 	}}
 	rejected := []string{"minimum", "maximum", "minLength", "maxLength", "$ref"}
 	for testNum, test := range tests {
@@ -96,8 +98,8 @@ func TestReplySchemas(t *testing.T) {
 
 // TestReplySchemaOrder checks the order each reply type's properties go out in. The model
 // writes a reply's fields in that order, so a field has to come after the ones it depends on:
-// the problems before the fit and the fix, and the spoken text before the decision line and
-// the breaking point.
+// the belief before the turn, the conclusion before the failures, and the one-liner before the
+// spoken version.
 func TestReplySchemaOrder(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -107,19 +109,16 @@ func TestReplySchemaOrder(t *testing.T) {
 		In: Skeleton{},
 		WantOrder: []string{
 			"players", "constraint", "tradeoff", "cost_of_inaction", "decision", "point",
-			"causal_chain",
+			"belief", "turn", "stakes", "moves", "causal_chain",
 		},
-	}, { // Test 1: A draft writes its spoken text before the parts drawn from it.
+	}, { // Test 1: A draft writes its lines before the parts drawn from them.
 		In:        Candidate{},
-		WantOrder: []string{"world", "spoken", "decision_line", "mappings", "breaks_down"},
-	}, { // Test 2: A verdict lists the problems first and scores last.
-		In: Verdict{},
-		WantOrder: []string{
-			"problems", "same_shape", "familiar_world", "points_at_decision", "fit", "fix",
-		},
-	}, { // Test 3: The final analogy writes its spoken text first.
-		In:        Analogy{},
-		WantOrder: []string{"world", "spoken", "mappings", "breaks_down"},
+		WantOrder: []string{"world", "move", "one_liner", "spoken", "mappings", "breaks_down"},
+	}, { // Test 2: A verdict says what the listener concludes before it decides.
+		In:        Verdict{},
+		WantOrder: []string{"conclusion", "fails", "problems", "fix"},
+	}, { // Test 3: A scout lists its images before it picks.
+		In: Scouted{}, WantOrder: []string{"images", "keep"},
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {

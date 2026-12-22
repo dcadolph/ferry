@@ -3,20 +3,30 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"strings"
 )
 
 // Step names one stage of the engine.
 type Step string
 
-// Steps of the engine, in the order they run. StepRecheck is the check step run once more, on
-// the polished analogy.
+// Steps of the engine, in the order they run. StepRecheck is the gate step run once more, on a
+// sharpened comparison.
 const (
 	StepSkeleton Step = "skeleton"
+	StepScout    Step = "scout"
 	StepDraft    Step = "draft"
-	StepCheck    Step = "check"
-	StepFinal    Step = "final"
+	StepGate     Step = "gate"
+	StepJudge    Step = "judge"
+	StepSharpen  Step = "sharpen"
 	StepRecheck  Step = "recheck"
 )
+
+// Steps returns every step, in the order they run.
+func Steps() []Step {
+	return []Step{
+		StepSkeleton, StepScout, StepDraft, StepGate, StepJudge, StepSharpen, StepRecheck,
+	}
+}
 
 // Status says what happened in a progress event.
 type Status string
@@ -62,6 +72,14 @@ type Skeleton struct {
 	Decision string `json:"decision" desc:"The choice the listener should make or see."`
 	// Point is the one idea the speaker wants to land.
 	Point string `json:"point" desc:"The one idea the speaker wants to land."`
+	// Belief is what the listener believes now that makes the wrong choice feel fine.
+	Belief string `json:"belief" desc:"What the listener believes that makes the wrong choice feel fine."`
+	// Turn is the one thing that, once seen, makes the belief fall apart.
+	Turn string `json:"turn" desc:"The one thing that, once seen, breaks that belief. One sentence."`
+	// Stakes is what is really lost, and whether it can be got back.
+	Stakes string `json:"stakes" desc:"What is really lost, and whether it can be got back."`
+	// Moves lists the one or two moves that would best deliver the turn, best first.
+	Moves []Move `json:"moves" desc:"One or two moves that best deliver the turn, best first."`
 	// Chain lists the cause-and-effect steps of the situation, in order.
 	Chain []string `json:"causal_chain" desc:"The cause-and-effect steps, in order."`
 }
@@ -74,82 +92,149 @@ type Mapping struct {
 	Real string `json:"real" desc:"The part of the real situation it stands for."`
 }
 
-// Candidate is one drafted analogy from a single world. The model writes the fields of a reply
-// in the order they are declared, so the spoken text comes before the parts drawn from it.
+// Image is one scene the scout found, before any line is written from it.
+type Image struct {
+	// World is the part of life the scene comes from.
+	World string `json:"world" desc:"The part of life the scene comes from, in a few words."`
+	// Scene is what happens, in one sentence.
+	Scene string `json:"scene" desc:"The scene, in one sentence."`
+	// Mechanism is what in the scene forces the listener to the turn.
+	Mechanism string `json:"mechanism" desc:"What in the scene forces the listener to the turn."`
+	// Move is what a line from this scene would do to the listener.
+	Move Move `json:"move" desc:"The move this image makes."`
+}
+
+// Scouted is the reply of the scout step: the images it found and the ones worth drafting.
+type Scouted struct {
+	// Images lists every image found.
+	Images []Image `json:"images" desc:"Twenty images from very different parts of life."`
+	// Keep lists the positions in Images of the strongest ones, counting from 1.
+	Keep []int `json:"keep" desc:"Positions of the six strongest images, counting from 1."`
+}
+
+// Candidate is one comparison drawn from a single image. The model writes the fields of a reply
+// in the order they are declared, so the lines to say come before the parts drawn from them.
 type Candidate struct {
-	// World is the familiar world the analogy draws from.
-	World string `json:"world" desc:"The familiar world the analogy draws from."`
-	// Spoken is the analogy as two or three sentences said out loud.
-	Spoken string `json:"spoken" desc:"Two or three sentences a person can say out loud."`
-	// DecisionLine is the part of the analogy that points at the decision.
-	DecisionLine string `json:"decision_line" desc:"The words that point at the decision."`
+	// World is the part of life the comparison draws from.
+	World string `json:"world" desc:"The part of life the comparison draws from."`
+	// Move is what the comparison does to the listener.
+	Move Move `json:"move" desc:"The move the comparison makes."`
+	// OneLiner is the comparison in one or two sentences that work alone.
+	OneLiner string `json:"one_liner" desc:"One or two sentences, 30 words at most, that work alone."`
+	// Spoken is the version for a speaker with a moment longer.
+	Spoken string `json:"spoken" desc:"One to three sentences, 60 words at most."`
 	// Mappings lists what stands for what.
-	Mappings []Mapping `json:"mappings" desc:"What in the analogy stands for what in reality."`
-	// BreaksDown is where the analogy stops matching the real situation.
-	BreaksDown string `json:"breaks_down" desc:"Where the analogy stops matching reality."`
+	Mappings []Mapping `json:"mappings" desc:"Two to four pairs: what stands for what."`
+	// BreaksDown is where a sharp listener would push first, and what to say back.
+	BreaksDown string `json:"breaks_down" desc:"Where a sharp listener would push, and the answer."`
 }
 
-// Verdict is the check of one candidate against the skeleton. The model writes the fields of a
-// reply in the order they are declared, so the problems come first and the score and the fix,
-// which depend on them, come last.
+// Verdict is the gate's decision on one comparison. The model writes the fields of a reply in
+// the order they are declared, so it says what a listener would conclude before it decides.
 type Verdict struct {
-	// Problems lists each way the analogy fails or misleads.
-	Problems []string `json:"problems" desc:"Each way the analogy fails or misleads."`
-	// SameShape reports whether the analogy has the real cause-and-effect shape.
-	SameShape bool `json:"same_shape" desc:"True only if the cause-and-effect shape matches."`
-	// FamiliarWorld reports whether the audience already knows the world.
-	FamiliarWorld bool `json:"familiar_world" desc:"True only if the audience knows this world."`
-	// PointsAtDecision reports whether the analogy points at the decision.
-	PointsAtDecision bool `json:"points_at_decision" desc:"True only if it points at the decision."`
-	// Fit is the fit score from 1, would mislead, to 5, could not be broken.
-	Fit int `json:"fit" desc:"Fit from 1 (would mislead) to 5 (could not be broken)."`
-	// Fix is the single change that would most improve the analogy.
-	Fix string `json:"fix" desc:"The single change that would most improve it."`
+	// Conclusion is what a listener would conclude in the first few seconds. It is empty only
+	// when the gate gave no verdict.
+	Conclusion string `json:"conclusion" desc:"What the listener concludes at once, in one sentence."`
+	// Fails lists each reason the comparison is not safe to say.
+	Fails []Fail `json:"fails" desc:"Every failure that is true. Empty when it is safe to say."`
+	// Problems says what a real listener would wrongly think or feel, one sentence per failure.
+	Problems []string `json:"problems" desc:"One plain sentence for each failure listed."`
+	// Fix is the one change inside the same image that would most help.
+	Fix string `json:"fix" desc:"The one change that would most help, or empty."`
 }
 
-// Checked pairs a candidate with its verdict and whether it was kept.
+// Passed reports whether v is a verdict with no failures.
+func (v Verdict) Passed() bool {
+	return v.Conclusion != "" && len(v.Fails) == 0
+}
+
+// Reason returns why v did not pass, as the names of its failures and its first problem. It
+// returns "" for a verdict that passed.
+func (v Verdict) Reason() string {
+	if v.Passed() {
+		return ""
+	}
+	names := make([]string, len(v.Fails))
+	for i, f := range v.Fails {
+		names[i] = f.Label()
+	}
+	why := strings.Join(names, ", ")
+	switch {
+	case len(v.Problems) == 0:
+		return why
+	case why == "":
+		return v.Problems[0]
+	default:
+		return why + ": " + v.Problems[0]
+	}
+}
+
+// Checked pairs a comparison with the gate's verdict on it.
 type Checked struct {
-	// Candidate is the drafted analogy.
+	// Candidate is the comparison.
 	Candidate Candidate `json:"candidate"`
-	// Verdict is the check of the candidate against the skeleton.
+	// Verdict is the gate's decision.
 	Verdict Verdict `json:"verdict"`
-	// Kept reports whether the candidate passed every required check.
-	Kept bool `json:"kept"`
-	// Round is the drafting round the candidate came from, starting at 1.
+	// Round is the round the comparison came from, starting at 1.
 	Round int `json:"round"`
 }
 
-// Analogy is the final, polished result.
-type Analogy struct {
-	// World is the familiar world the analogy draws from.
-	World string `json:"world" desc:"The familiar world the analogy draws from."`
-	// Spoken is the analogy as two or three sentences said out loud.
-	Spoken string `json:"spoken" desc:"Two or three sentences a person can say out loud."`
-	// Mappings lists what stands for what.
-	Mappings []Mapping `json:"mappings" desc:"What in the analogy stands for what in reality."`
-	// BreaksDown is where the analogy stops matching the real situation.
-	BreaksDown string `json:"breaks_down" desc:"Where the analogy stops matching reality."`
+// Ranking is the reply of one judge call.
+type Ranking struct {
+	// Order lists every label once, best first.
+	Order []string `json:"order" desc:"Every label once, best first."`
+	// Note says why the first beat the second.
+	Note string `json:"note" desc:"One sentence on why the first beat the second."`
 }
 
-// Result holds the winning analogy and the work behind it.
-type Result struct {
-	// Analogy is the winning analogy. It is the polished text when that passed its own check,
-	// and the checked draft otherwise.
-	Analogy Analogy `json:"analogy"`
-	// Note says, in words for the user, when the analogy is not a polished one that met every
-	// rule, e.g. because the final step failed and the checked draft stands in. It is empty
-	// for a clean run.
+// Judged is one judge call's ranking with its labels resolved.
+type Judged struct {
+	// Order lists the ranked drafts, best first.
+	Order []Place `json:"order"`
+	// Note says why the first beat the second. It may name drafts by label.
+	Note string `json:"note"`
+}
+
+// Place is one draft in a judge's ranking.
+type Place struct {
+	// Label is the letter this judge call knew the draft by.
+	Label string `json:"label"`
+	// World is the part of life the draft draws from.
+	World string `json:"world"`
+	// Draft is the index of the draft in Result.Checked.
+	Draft int `json:"draft"`
+}
+
+// Finalist is one comparison offered to the speaker.
+type Finalist struct {
+	// Candidate is the text to say. It is the sharpened text when that passed the gate, and the
+	// draft that passed otherwise.
+	Candidate Candidate `json:"candidate"`
+	// Verdict is the gate's decision on Candidate.
+	Verdict Verdict `json:"verdict"`
+	// Note says, in words for the user, when Candidate is not a sharpened text that met every
+	// rule. It is empty otherwise.
 	Note string `json:"note,omitempty"`
+	// Sharpened is the sharpened text with its own verdict, or nil when sharpening failed or
+	// changed nothing. When it did not pass, Candidate is the draft.
+	Sharpened *Checked `json:"sharpened,omitempty"`
+}
+
+// Result holds the finalists and the work behind them.
+type Result struct {
+	// Finalists lists the comparisons to offer, best first.
+	Finalists []Finalist `json:"finalists"`
+	// Notes says, in words for the user, what did not go as planned in the run, e.g. that too
+	// few drafts passed. It is empty for a clean run.
+	Notes []string `json:"notes,omitempty"`
 	// Skeleton is the structure pulled out of the summary.
 	Skeleton Skeleton `json:"skeleton"`
-	// Checked lists every candidate drafted, with its verdict.
+	// Scouted holds what each round's scout found.
+	Scouted []Scouted `json:"scouted"`
+	// Checked lists every draft written, with its verdict.
 	Checked []Checked `json:"checked"`
-	// Recheck is the check of the polished analogy, or nil when the run never got that far.
-	// Its candidate holds the polished text with the winner's decision line. When it was not
-	// kept, Analogy is the checked draft.
-	Recheck *Checked `json:"recheck,omitempty"`
-	// Rounds is the number of drafting rounds that ran.
-	Rounds int `json:"rounds"`
+	// Judged holds the rankings the judge calls gave.
+	Judged []Judged `json:"judged,omitempty"`
 }
 
 // Request is one structured call to the model.
@@ -185,12 +270,13 @@ type Event struct {
 	Step Step
 	// Status says what happened.
 	Status Status
-	// World names the world a draft or check belongs to, when there is one.
+	// World names the part of life a call works on, when there is one.
 	World string
-	// Round is the drafting round, starting at 1, or 0 outside drafting and checking.
+	// Round is the round, starting at 1, or 0 outside scouting, drafting, and gating.
 	Round int
-	// Fit is the checker's fit score on a kept or dropped event, and 0 on every other event.
-	Fit int
+	// Item tells apart the calls of one step that run at once, starting at 1. It is 0 when the
+	// step makes one call.
+	Item int
 	// Detail carries a short note, such as the reason a draft was dropped.
 	Detail string
 }
@@ -200,19 +286,8 @@ type ProgressFunc func(Event)
 
 // Config holds the engine's tunable settings.
 type Config struct {
-	// Worlds lists the default worlds drafted on the first round.
-	Worlds []string
-	// FallbackWorlds lists the worlds drafted when no earlier draft holds up.
-	FallbackWorlds []string
-	// MaxWorlds caps how many worlds one round drafts. Preferred worlds fill the round first,
-	// and the defaults take what room is left.
-	MaxWorlds int
-	// Rounds caps the number of drafting rounds.
-	Rounds int
 	// Workers caps how many model calls run at once.
 	Workers int
-	// MinFit is the lowest fit score a kept candidate may have.
-	MinFit int
 	// Progress receives progress events. Nil means no reporting.
 	Progress ProgressFunc
 }
