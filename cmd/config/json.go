@@ -15,7 +15,7 @@ var DefaultJSON = false
 // FlagJSON prints the result as JSON.
 var FlagJSON = pflag.Flag{
 	Name:        KeyJSON,
-	Usage:       "Print the result as JSON, with the skeleton and every candidate.",
+	Usage:       "Print the result as JSON, with the skeleton and every draft.",
 	Value:       &FlagValue{Val: strconv.FormatBool(DefaultJSON), ValType: "bool"},
 	DefValue:    strconv.FormatBool(DefaultJSON),
 	NoOptDefVal: "true",

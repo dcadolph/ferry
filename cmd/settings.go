@@ -29,7 +29,7 @@ type settings struct {
 	asJSON bool
 	// pretty indents the JSON output.
 	pretty bool
-	// showWork adds the skeleton and every candidate to text output.
+	// showWork adds the skeleton and every image, draft, and ranking to text output.
 	showWork bool
 	// timeout caps each model call, retries included.
 	timeout time.Duration

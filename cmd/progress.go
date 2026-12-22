@@ -23,8 +23,9 @@ import (
 
 // Layout of the progress display.
 const (
-	// worldColumn is the width the world name is padded to on an item line.
-	worldColumn = 18
+	// worldColumn is the width the world name is cut and padded to on an item line, with the
+	// space after it.
+	worldColumn = 24
 	// minReason is the fewest columns worth spending on a reason. With less room the reason is
 	// left off the line.
 	minReason = 16
@@ -32,8 +33,6 @@ const (
 	tick = 100 * time.Millisecond
 	// clearLine moves the cursor to the start of the line and erases it.
 	clearLine = "\r\x1b[2K"
-	// polishedLabel names the polished analogy on its check line.
-	polishedLabel = "polished"
 )
 
 // spinFrames are the frames of the live line's spinner, in order.
@@ -62,8 +61,8 @@ type progress struct {
 
 // progressFunc returns the progress reporting for one run. At a terminal it prints a line for
 // each finished step to w, with a live line for the steps still running. Anywhere else it stays
-// quiet except for a draft or a check that failed, which it logs at warn level, because that
-// world is otherwise just missing from the result. Every other failure already ends in an error
+// quiet except for a draft or its gate that failed, which it logs at warn level, because that
+// image is otherwise just missing from the result. Every other failure already ends in an error
 // line or a note.
 func progressFunc(w io.Writer, d display, logger *zap.Logger) progress {
 	if logger == nil {
@@ -74,7 +73,7 @@ func progressFunc(w io.Writer, d display, logger *zap.Logger) progress {
 		return progress{report: p.print, finish: p.finish}
 	}
 	report := func(ev engine.Event) {
-		item := ev.Step == engine.StepDraft || ev.Step == engine.StepCheck
+		item := ev.Step == engine.StepDraft || ev.Step == engine.StepGate
 		if !item || ev.Status != engine.StatusFailed {
 			return
 		}
@@ -94,8 +93,10 @@ type task struct {
 	step engine.Step
 	// world is the world the call works on, when there is one.
 	world string
-	// round is the drafting round, or 0 outside drafting and checking.
+	// round is the round, or 0 outside scouting, drafting, and checking.
 	round int
+	// item tells apart the calls of one step that run at once, or is 0 when there is one.
+	item int
 }
 
 // progressPrinter writes engine events to a terminal. Each finished step gets a fixed line, and
@@ -114,8 +115,8 @@ type progressPrinter struct {
 	start time.Time
 	// active maps each call in flight to when it started.
 	active map[task]time.Time
-	// rounds records the drafting rounds whose heading is printed.
-	rounds map[int]bool
+	// headed records the headings printed, by step and round.
+	headed map[task]bool
 	// calls counts the model calls started.
 	calls int
 	// frame is the spinner frame drawn next.
@@ -148,7 +149,7 @@ func newProgressPrinter(w io.Writer, d display, now func() time.Time) *progressP
 		now:     now,
 		start:   now(),
 		active:  make(map[task]time.Time),
-		rounds:  make(map[int]bool),
+		headed:  make(map[task]bool),
 		stop:    make(chan struct{}),
 		stopped: make(chan struct{}),
 	}
@@ -185,7 +186,7 @@ func (p *progressPrinter) print(ev engine.Event) {
 	if p.finished {
 		return
 	}
-	k := task{step: ev.Step, world: ev.World, round: ev.Round}
+	k := task{step: ev.Step, world: ev.World, round: ev.Round, item: ev.Item}
 	var lines []string
 	if ev.Status == engine.StatusStarted {
 		p.calls++
@@ -235,29 +236,32 @@ func (p *progressPrinter) finish(err error) {
 	}
 }
 
-// startLines returns the fixed lines for a call that started: a heading when a step or a round
-// begins, and nothing for the rest, which the live line covers.
+// startLines returns the fixed lines for a call that started: a heading when a round, the
+// ranking, or the sharpening begins, and nothing for the rest, which the live line covers. Each
+// heading prints once, however many calls it covers.
 func (p *progressPrinter) startLines(ev engine.Event) []string {
 	s := p.d.style
+	var line string
 	switch ev.Step {
-	case engine.StepDraft:
-		if p.rounds[ev.Round] {
-			return nil
-		}
-		p.rounds[ev.Round] = true
+	case engine.StepScout:
+		about := "  finding images, then drafting from the best"
 		if ev.Round > 1 {
-			return p.heading(s.Heading("Round "+strconv.Itoa(ev.Round)) +
-				s.Dim("  nothing held up, so trying new worlds"))
+			about = "  too few held up, so looking somewhere else"
 		}
-		return p.heading(s.Heading("Round 1") + s.Dim("  drafting from several worlds"))
-	case engine.StepFinal:
-		name := "Polishing the analogy"
-		if ev.World != "" {
-			name = "Polishing the " + ev.World + " analogy"
-		}
-		return p.heading(s.Heading(name))
+		line = s.Heading("Round "+strconv.Itoa(ev.Round)) + s.Dim(about)
+	case engine.StepJudge:
+		line = s.Heading("Ranking what held up")
+	case engine.StepSharpen:
+		line = s.Heading("Sharpening the best")
+	default:
+		return nil
 	}
-	return nil
+	k := task{step: ev.Step, round: ev.Round}
+	if p.headed[k] {
+		return nil
+	}
+	p.headed[k] = true
+	return p.heading(line)
 }
 
 // heading returns line as a heading, set off from what came before by a blank line.
@@ -268,65 +272,67 @@ func (p *progressPrinter) heading(line string) []string {
 // endLines returns the fixed line for a call that ended, or nothing when the end needs no line.
 func (p *progressPrinter) endLines(ev engine.Event, took time.Duration) []string {
 	s := p.d.style
-	switch ev.Step {
-	case engine.StepSkeleton:
-		switch ev.Status {
-		case engine.StatusDone:
+	switch ev.Status {
+	case engine.StatusDone:
+		if ev.Step == engine.StepSkeleton {
 			return p.heading(p.emoji("🔍 ") + s.Heading("Read the situation") +
 				s.Dim("  "+duration(took)))
-		case engine.StatusFailed:
-			return append(p.heading(p.emoji("🔍 ")+s.Heading("Reading the situation")),
-				p.item(s.Bad("✗"), "", s.Bad("failed"), 0, ev.Detail))
 		}
-	case engine.StepDraft:
-		if ev.Status == engine.StatusFailed {
-			return []string{p.item(s.Bad("✗"), ev.World, s.Bad("draft failed"), 0, ev.Detail)}
-		}
-	case engine.StepCheck, engine.StepRecheck:
-		name := ev.World
-		if ev.Step == engine.StepRecheck {
-			name = polishedLabel
-		}
-		switch ev.Status {
-		case engine.StatusKept:
-			return []string{p.item(s.Good("✓"), name, s.Pill(true), ev.Fit, "")}
-		case engine.StatusDropped:
-			return []string{p.item(s.Bad("✗"), name, s.Pill(false), ev.Fit, ev.Detail)}
-		case engine.StatusFailed:
-			return []string{p.item(s.Warn("!"), name, s.Warn("check failed"), 0, ev.Detail)}
-		}
-	case engine.StepFinal:
-		if ev.Status == engine.StatusFailed {
-			return []string{p.item(s.Bad("✗"), "", s.Bad("polish failed"), 0, ev.Detail)}
-		}
+	case engine.StatusKept:
+		return []string{p.item(s.Good("✓"), ev.World, s.Pill(true), "")}
+	case engine.StatusDropped:
+		return []string{p.item(s.Bad("✗"), ev.World, s.Pill(false), ev.Detail)}
+	case engine.StatusFailed:
+		return p.failLines(ev)
 	}
 	return nil
 }
 
-// item returns one indented item line: a mark, a padded world name, a status, a fit score, and
-// the first sentence of reason, cut to fit the width. A status with a score is padded to the
-// width of the dropped pill so the scores line up. Empty parts and a score under 1 are left out.
-func (p *progressPrinter) item(mark, world, status string, score int, reason string) string {
+// failLines returns the fixed lines for a call that failed. A failure the run can go on without
+// is a warning, and one that ends the run or loses an image is an error.
+func (p *progressPrinter) failLines(ev engine.Event) []string {
 	s := p.d.style
+	bad := func(what string) []string {
+		return []string{p.item(s.Bad("✗"), ev.World, s.Bad(what), ev.Detail)}
+	}
+	warn := func(what string) []string {
+		return []string{p.item(s.Warn("!"), ev.World, s.Warn(what), ev.Detail)}
+	}
+	switch ev.Step {
+	case engine.StepSkeleton:
+		return append(p.heading(p.emoji("🔍 ")+s.Heading("Reading the situation")), bad("failed")...)
+	case engine.StepScout:
+		return bad("image search failed")
+	case engine.StepDraft:
+		return bad("draft failed")
+	case engine.StepGate:
+		return warn("check failed")
+	case engine.StepJudge:
+		return warn("ranking failed")
+	case engine.StepSharpen:
+		return warn("sharpening failed")
+	case engine.StepRecheck:
+		return warn("recheck failed")
+	}
+	return nil
+}
+
+// item returns one indented item line: a mark, a world name cut and padded to its column, a
+// status, and the first sentence of reason, cut to fit the width. Empty parts are left out.
+func (p *progressPrinter) item(mark, world, status, reason string) string {
 	var b strings.Builder
 	b.WriteString("  " + mark + " ")
 	cols := 4
-	if world != "" {
-		pad := max(worldColumn-utf8.RuneCountInString(world), 1)
-		b.WriteString(world + strings.Repeat(" ", pad))
-		cols += utf8.RuneCountInString(world) + pad
+	if world = truncate(util.CollapseSpace(world), worldColumn-1); world != "" {
+		b.WriteString(world + strings.Repeat(" ", worldColumn-utf8.RuneCountInString(world)))
+		cols += worldColumn
 	}
 	b.WriteString(status)
 	cols += lipgloss.Width(status)
-	if meter := s.Meter(score); meter != "" {
-		pad := max(lipgloss.Width(s.Pill(false))-lipgloss.Width(status), 0)
-		b.WriteString(strings.Repeat(" ", pad+2) + meter)
-		cols += pad + 2 + lipgloss.Width(meter)
-	}
 	if reason = firstSentence(reason); reason != "" {
 		room := p.d.width - cols - 3
 		if room >= minReason {
-			b.WriteString("  " + s.Dim(truncate(reason, room)))
+			b.WriteString("  " + p.d.style.Dim(truncate(reason, room)))
 		}
 	}
 	return b.String()
@@ -371,7 +377,7 @@ func (p *progressPrinter) redraw() {
 	p.drawn = true
 }
 
-// liveLabel returns the words for the calls in flight, e.g. "drafting cars, sports", and when
+// liveLabel returns the words for the calls in flight, e.g. "drafting the sea, theater", and when
 // the oldest of them started. It returns an empty label when nothing is in flight.
 func (p *progressPrinter) liveLabel() (string, time.Time) {
 	if len(p.active) == 0 {
@@ -380,32 +386,34 @@ func (p *progressPrinter) liveLabel() (string, time.Time) {
 	byStep := make(map[engine.Step][]string)
 	var since time.Time
 	for k, began := range p.active {
-		byStep[k.step] = append(byStep[k.step], k.world)
+		byStep[k.step] = append(byStep[k.step], util.CollapseSpace(k.world))
 		if since.IsZero() || began.Before(since) {
 			since = began
 		}
 	}
 	var parts []string
-	for _, step := range []engine.Step{
-		engine.StepSkeleton, engine.StepDraft, engine.StepCheck, engine.StepFinal,
-		engine.StepRecheck,
-	} {
+	for _, step := range engine.Steps() {
 		worlds, ok := byStep[step]
 		if !ok {
 			continue
 		}
 		sort.Strings(worlds)
+		names := strings.Join(worlds, ", ")
 		switch step {
 		case engine.StepSkeleton:
 			parts = append(parts, "reading the situation")
+		case engine.StepScout:
+			parts = append(parts, "looking for images")
 		case engine.StepDraft:
-			parts = append(parts, "drafting "+strings.Join(worlds, ", "))
-		case engine.StepCheck:
-			parts = append(parts, "checking "+strings.Join(worlds, ", "))
-		case engine.StepFinal:
-			parts = append(parts, "polishing")
+			parts = append(parts, "drafting "+names)
+		case engine.StepGate:
+			parts = append(parts, "checking "+names)
+		case engine.StepJudge:
+			parts = append(parts, "ranking")
+		case engine.StepSharpen:
+			parts = append(parts, "sharpening "+names)
 		case engine.StepRecheck:
-			parts = append(parts, "checking the polish")
+			parts = append(parts, "rechecking "+names)
 		}
 	}
 	return strings.Join(parts, " · "), since

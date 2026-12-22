@@ -56,47 +56,58 @@ type testEvent struct {
 	Wait time.Duration
 }
 
-// testFullRun returns the events of a run that drops both first-round drafts, finds a winner
-// in round two, and passes the polish.
+// testStarted returns the event for a call of step that started.
+func testStarted(step engine.Step, world string, round, item int) testEvent {
+	return testEvent{Ev: engine.Event{
+		Step: step, Status: engine.StatusStarted, World: world, Round: round, Item: item,
+	}}
+}
+
+// testEnded returns the event for a call of step that ended with status after wait.
+func testEnded(wait time.Duration, step engine.Step, status engine.Status, world string, round, item int,
+	detail string) testEvent {
+	return testEvent{Wait: wait, Ev: engine.Event{
+		Step: step, Status: status, World: world, Round: round, Item: item, Detail: detail,
+	}}
+}
+
+// testFullRun returns the events of a run whose first round has one draft fail and one dropped.
+// The second round passes two, and one of the two judge calls, one sharpen call, and one recheck
+// do not work out.
 func testFullRun() []testEvent {
-	long := "The failure comes from the wrong place. In the analogy the engine seizes " +
-		"because oil ran low."
+	const sea, bees = "the sea", "keeping bees behind a small country church"
 	return []testEvent{
-		{Ev: engine.Event{Step: engine.StepSkeleton, Status: engine.StatusStarted}},
-		{Wait: 9 * time.Second, Ev: engine.Event{Step: engine.StepSkeleton, Status: engine.StatusDone}},
-		{Ev: engine.Event{Step: engine.StepDraft, Status: engine.StatusStarted, World: "cars", Round: 1}},
-		{Ev: engine.Event{Step: engine.StepDraft, Status: engine.StatusStarted, World: "sports", Round: 1}},
-		{Wait: time.Second, Ev: engine.Event{
-			Step: engine.StepDraft, Status: engine.StatusDone, World: "cars", Round: 1,
-		}},
-		{Ev: engine.Event{Step: engine.StepCheck, Status: engine.StatusStarted, World: "cars", Round: 1}},
-		{Ev: engine.Event{
-			Step: engine.StepDraft, Status: engine.StatusFailed, World: "sports", Round: 1,
-			Detail: "claude rate limited",
-		}},
-		{Ev: engine.Event{
-			Step: engine.StepCheck, Status: engine.StatusDropped, World: "cars", Round: 1, Fit: 2,
-			Detail: long,
-		}},
-		{Ev: engine.Event{
-			Step: engine.StepDraft, Status: engine.StatusStarted, World: "home plumbing", Round: 2,
-		}},
-		{Ev: engine.Event{
-			Step: engine.StepDraft, Status: engine.StatusDone, World: "home plumbing", Round: 2,
-		}},
-		{Ev: engine.Event{
-			Step: engine.StepCheck, Status: engine.StatusStarted, World: "home plumbing", Round: 2,
-		}},
-		{Ev: engine.Event{
-			Step: engine.StepCheck, Status: engine.StatusKept, World: "home plumbing", Round: 2, Fit: 4,
-			Detail: "the pipe never grows",
-		}},
-		{Ev: engine.Event{Step: engine.StepFinal, Status: engine.StatusStarted, World: "home plumbing"}},
-		{Ev: engine.Event{Step: engine.StepFinal, Status: engine.StatusDone, World: "home plumbing"}},
-		{Ev: engine.Event{Step: engine.StepRecheck, Status: engine.StatusStarted, World: "home plumbing"}},
-		{Wait: 82 * time.Second, Ev: engine.Event{
-			Step: engine.StepRecheck, Status: engine.StatusKept, World: "home plumbing", Fit: 5,
-		}},
+		testStarted(engine.StepSkeleton, "", 0, 0),
+		testEnded(9*time.Second, engine.StepSkeleton, engine.StatusDone, "", 0, 0, ""),
+		testStarted(engine.StepScout, "", 1, 0),
+		testEnded(time.Second, engine.StepScout, engine.StatusDone, "", 1, 0, ""),
+		testStarted(engine.StepDraft, "theater", 1, 1),
+		testStarted(engine.StepDraft, "farming", 1, 2),
+		testEnded(0, engine.StepDraft, engine.StatusDone, "theater", 1, 1, ""),
+		testStarted(engine.StepGate, "theater", 1, 1),
+		testEnded(0, engine.StepDraft, engine.StatusFailed, "farming", 1, 2, "claude rate limited"),
+		testEnded(0, engine.StepGate, engine.StatusDropped, "theater", 1, 1,
+			"talks down: It scolds the committee. They would stop listening."),
+		testStarted(engine.StepScout, "", 2, 0),
+		testEnded(0, engine.StepScout, engine.StatusDone, "", 2, 0, ""),
+		testStarted(engine.StepDraft, sea, 2, 1),
+		testStarted(engine.StepDraft, bees, 2, 2),
+		testEnded(0, engine.StepDraft, engine.StatusDone, sea, 2, 1, ""),
+		testStarted(engine.StepGate, sea, 2, 1),
+		testEnded(0, engine.StepGate, engine.StatusKept, sea, 2, 1, ""),
+		testEnded(0, engine.StepDraft, engine.StatusDone, bees, 2, 2, ""),
+		testStarted(engine.StepGate, bees, 2, 2),
+		testEnded(0, engine.StepGate, engine.StatusKept, bees, 2, 2, ""),
+		testStarted(engine.StepJudge, "", 0, 1),
+		testStarted(engine.StepJudge, "", 0, 2),
+		testEnded(0, engine.StepJudge, engine.StatusDone, "", 0, 1, ""),
+		testEnded(0, engine.StepJudge, engine.StatusFailed, "", 0, 2, "bad reply"),
+		testStarted(engine.StepSharpen, sea, 0, 1),
+		testStarted(engine.StepSharpen, bees, 0, 2),
+		testEnded(0, engine.StepSharpen, engine.StatusFailed, bees, 0, 2, "bad reply"),
+		testEnded(0, engine.StepSharpen, engine.StatusDone, sea, 0, 1, ""),
+		testStarted(engine.StepRecheck, sea, 2, 1),
+		testEnded(82*time.Second, engine.StepRecheck, engine.StatusKept, sea, 2, 1, ""),
 	}
 }
 
@@ -104,15 +115,20 @@ func testFullRun() []testEvent {
 const testFullRunText = `
 Read the situation  9s
 
-Round 1  drafting from several worlds
-  ✗ sports            draft failed  claude rate limited
-  ✗ cars              dropped  2/5  The failure comes from the wrong place.
+Round 1  finding images, then drafting from the best
+  ✗ farming                 draft failed  claude rate limited
+  ✗ theater                 dropped  talks down: It scolds the committee.
 
-Round 2  nothing held up, so trying new worlds
-  ✓ home plumbing     kept     4/5
+Round 2  too few held up, so looking somewhere else
+  ✓ the sea                 passed
+  ✓ keeping bees behind a…  passed
 
-Polishing the home plumbing analogy
-  ✓ polished          kept     5/5
+Ranking what held up
+  ! ranking failed  bad reply
+
+Sharpening the best
+  ! keeping bees behind a…  sharpening failed  bad reply
+  ✓ the sea                 passed
 `
 
 // TestProgressPrinter checks the lines a run prints, and the closing line for each way a run
@@ -124,24 +140,27 @@ func TestProgressPrinter(t *testing.T) {
 		WantResult string
 		Width      int
 	}{{ // Test 0: A clean run.
-		Width: 80, WantResult: testFullRunText + "\nDone in 1m 32s · 8 calls\n\n",
-	}, { // Test 1: No analogy held up.
+		Width: 80, WantResult: testFullRunText + "\nDone in 1m 32s · 15 calls\n\n",
+	}, { // Test 1: Nothing held up.
 		Width: 80, Err: fmt.Errorf("x: %w", engine.ErrNoFit),
-		WantResult: testFullRunText + "\nNothing held up in 1m 32s · 8 calls\n\n",
+		WantResult: testFullRunText + "\nNothing held up in 1m 32s · 15 calls\n\n",
 	}, { // Test 2: Ctrl-C gets no closing line.
 		Width: 80, Err: &QuietExitError{Code: codeInterrupted}, WantResult: testFullRunText,
 	}, { // Test 3: Any other failure says it stopped.
 		Width: 80, Err: errors.New("network down"),
-		WantResult: testFullRunText + "\nStopped in 1m 32s · 8 calls\n",
-	}, { // Test 4: A narrow terminal cuts the reason with an ellipsis.
-		Width: 60, WantResult: strings.Replace(testFullRunText,
-			"The failure comes from the wrong place.", "The failure comes from…", 1) +
-			"\nDone in 1m 32s · 8 calls\n\n",
-	}, { // Test 5: A very narrow terminal leaves the reasons off.
+		WantResult: testFullRunText + "\nStopped in 1m 32s · 15 calls\n",
+	}, { // Test 4: A narrow terminal cuts the reasons with an ellipsis, or leaves one off.
+		Width: 60, WantResult: strings.NewReplacer(
+			"It scolds the committee.", "It scolds…",
+			"claude rate limited", "claude rate limi…",
+			"sharpening failed  bad reply", "sharpening failed",
+		).Replace(testFullRunText) + "\nDone in 1m 32s · 15 calls\n\n",
+	}, { // Test 5: A very narrow terminal leaves every long line's reason off.
 		Width: 40, WantResult: strings.NewReplacer(
-			"  The failure comes from the wrong place.", "",
+			"  talks down: It scolds the committee.", "",
 			"  claude rate limited", "",
-		).Replace(testFullRunText) + "\nDone in 1m 32s · 8 calls\n\n",
+			"sharpening failed  bad reply", "sharpening failed",
+		).Replace(testFullRunText) + "\nDone in 1m 32s · 15 calls\n\n",
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
@@ -172,42 +191,49 @@ func TestProgressPrinterLines(t *testing.T) {
 	}{{ // Test 0: A failed skeleton gets its heading and the reason.
 		In:         engine.Event{Step: engine.StepSkeleton, Status: engine.StatusFailed, Detail: "bad reply"},
 		WantResult: "\nReading the situation\n  ✗ failed  bad reply\n",
-	}, { // Test 1: A failed check.
+	}, { // Test 1: A failed gate call.
 		In: engine.Event{
-			Step: engine.StepCheck, Status: engine.StatusFailed, World: "sports", Detail: "bad reply",
+			Step: engine.StepGate, Status: engine.StatusFailed, World: "sports", Detail: "bad reply",
 		},
-		WantResult: "  ! sports            check failed  bad reply\n",
-	}, { // Test 2: A failed polish.
-		In:         engine.Event{Step: engine.StepFinal, Status: engine.StatusFailed, Detail: "incomplete"},
-		WantResult: "  ✗ polish failed  incomplete\n",
-	}, { // Test 3: A dropped polish shows its reason.
+		WantResult: "  ! sports                  check failed  bad reply\n",
+	}, { // Test 2: A failed scout.
 		In: engine.Event{
-			Step: engine.StepRecheck, Status: engine.StatusDropped, Fit: 2,
-			Detail: "the polish dropped the growing cost",
+			Step: engine.StepScout, Status: engine.StatusFailed, Round: 1, Detail: "incomplete",
 		},
-		WantResult: "  ✗ polished          dropped  2/5  the polish dropped the growing cost\n",
-	}, { // Test 4: A failed re-check.
-		In:         engine.Event{Step: engine.StepRecheck, Status: engine.StatusFailed, Detail: "rate limited"},
-		WantResult: "  ! polished          check failed  rate limited\n",
-	}, { // Test 5: A kept check with no fit.
-		In:         engine.Event{Step: engine.StepCheck, Status: engine.StatusKept, World: "cars"},
-		WantResult: "  ✓ cars              kept\n",
-	}, { // Test 6: A world name longer than the column still gets a space after it.
+		WantResult: "  ✗ image search failed  incomplete\n",
+	}, { // Test 3: A dropped recheck shows its reason.
 		In: engine.Event{
-			Step: engine.StepCheck, Status: engine.StatusKept, World: "a very long world name", Fit: 3,
+			Step: engine.StepRecheck, Status: engine.StatusDropped, World: "the sea",
+			Detail: "shrinks stakes: a wet shoe is nothing",
 		},
-		WantResult: "  ✓ a very long world name kept     3/5\n",
-	}, { // Test 7: A polish with no world named.
-		In:         engine.Event{Step: engine.StepFinal, Status: engine.StatusStarted},
-		WantResult: "\nPolishing the analogy\n",
+		WantResult: "  ✗ the sea                 dropped  shrinks stakes: a wet shoe is nothing\n",
+	}, { // Test 4: A failed recheck.
+		In: engine.Event{
+			Step: engine.StepRecheck, Status: engine.StatusFailed, World: "the sea",
+			Detail: "rate limited",
+		},
+		WantResult: "  ! the sea                 recheck failed  rate limited\n",
+	}, { // Test 5: A world name that just fits its column is whole, with a space after it.
+		In: engine.Event{
+			Step: engine.StepGate, Status: engine.StatusKept, World: "twenty three characters",
+		},
+		WantResult: "  ✓ twenty three characters passed\n",
+	}, { // Test 6: One character more is cut to fit.
+		In: engine.Event{
+			Step: engine.StepGate, Status: engine.StatusKept, World: "twenty-four characters..",
+		},
+		WantResult: "  ✓ twenty-four characters… passed\n",
+	}, { // Test 7: A world name with a line break stays on its line.
+		In:         engine.Event{Step: engine.StepGate, Status: engine.StatusKept, World: "the\nsea"},
+		WantResult: "  ✓ the sea                 passed\n",
 	}, { // Test 8: A finished draft needs no line.
-		In:         engine.Event{Step: engine.StepDraft, Status: engine.StatusDone, World: "cars"},
+		In:         engine.Event{Step: engine.StepDraft, Status: engine.StatusDone, World: "farming"},
 		WantResult: "",
 	}, { // Test 9: An unknown step needs no line.
-		In:         engine.Event{Step: engine.Step("other"), Status: engine.StatusDone},
+		In:         engine.Event{Step: engine.Step("other"), Status: engine.StatusFailed},
 		WantResult: "",
-	}, { // Test 10: A started check needs no line, since the live line covers it.
-		In:         engine.Event{Step: engine.StepCheck, Status: engine.StatusStarted, World: "cars"},
+	}, { // Test 10: A started gate call needs no line, since the live line covers it.
+		In:         engine.Event{Step: engine.StepGate, Status: engine.StatusStarted, World: "farming"},
 		WantResult: "",
 	}}
 	for testNum, test := range tests {
@@ -223,7 +249,7 @@ func TestProgressPrinterLines(t *testing.T) {
 	}
 }
 
-// TestProgressPrinterColor checks that palette colors, pills, meters, and emoji appear when the
+// TestProgressPrinterColor checks that palette colors, pills, and emoji appear when the
 // style is on.
 func TestProgressPrinterColor(t *testing.T) {
 	t.Parallel()
@@ -239,8 +265,8 @@ func TestProgressPrinterColor(t *testing.T) {
 	p.finish(nil)
 	got := buf.String()
 	for _, want := range []string{
-		"🔍 ", "\x1b[38;2;34;197;94m✓\x1b[m", "\x1b[38;2;248;113;113m✗\x1b[m", "KEPT", "DROPPED",
-		"\x1b[1;38;2;34;211;238mRound 1\x1b[m", "●●●●",
+		"🔍 ", "\x1b[38;2;34;197;94m✓\x1b[m", "\x1b[38;2;248;113;113m✗\x1b[m", "PASSED", "DROPPED",
+		"\x1b[1;38;2;34;211;238mRound 1\x1b[m",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("output lacks %q:\n%s", want, got)
@@ -278,6 +304,20 @@ func TestProgressPrinterLive(t *testing.T) {
 	}
 }
 
+// TestProgressPrinterSameWorld checks that two calls on one world are told apart, so the live
+// line keeps the one still running when the other ends.
+func TestProgressPrinterSameWorld(t *testing.T) {
+	t.Parallel()
+	p := newProgressPrinter(&bytes.Buffer{}, testDisplay(80), newTestClock().Now)
+	p.print(testStarted(engine.StepDraft, "farming", 1, 1).Ev)
+	p.print(testStarted(engine.StepDraft, "farming", 1, 2).Ev)
+	p.print(testEnded(0, engine.StepDraft, engine.StatusDone, "farming", 1, 1, "").Ev)
+	got, _ := p.liveLabel()
+	if diff := cmp.Diff("drafting farming", got); diff != "" {
+		t.Errorf("mismatch (-want +got):\n%s", diff)
+	}
+}
+
 // TestLiveLabel checks the words for the calls in flight.
 func TestLiveLabel(t *testing.T) {
 	t.Parallel()
@@ -288,16 +328,28 @@ func TestLiveLabel(t *testing.T) {
 		WantResult: "",
 	}, { // Test 1: Reading.
 		In: []task{{step: engine.StepSkeleton}}, WantResult: "reading the situation",
-	}, { // Test 2: Drafts and checks at once, in step order with worlds sorted.
+	}, { // Test 2: Looking for images.
+		In: []task{{step: engine.StepScout, round: 1}}, WantResult: "looking for images",
+	}, { // Test 3: Drafts and checks at once, in step order with worlds sorted.
 		In: []task{
-			{step: engine.StepCheck, world: "sports"}, {step: engine.StepDraft, world: "kitchens"},
-			{step: engine.StepDraft, world: "cars"},
+			{step: engine.StepGate, world: "sports"}, {step: engine.StepDraft, world: "theater"},
+			{step: engine.StepDraft, world: "farming"},
 		},
-		WantResult: "drafting cars, kitchens · checking sports",
-	}, { // Test 3: Polishing.
-		In: []task{{step: engine.StepFinal, world: "cars"}}, WantResult: "polishing",
-	}, { // Test 4: Checking the polish.
-		In: []task{{step: engine.StepRecheck, world: "cars"}}, WantResult: "checking the polish",
+		WantResult: "drafting farming, theater · checking sports",
+	}, { // Test 4: Two judge calls read as one.
+		In:         []task{{step: engine.StepJudge, item: 1}, {step: engine.StepJudge, item: 2}},
+		WantResult: "ranking",
+	}, { // Test 5: Sharpening one while another is checked again.
+		In: []task{
+			{step: engine.StepRecheck, world: "sports"}, {step: engine.StepSharpen, world: "farming"},
+		},
+		WantResult: "sharpening farming · rechecking sports",
+	}, { // Test 6: Two images from the same world are two calls.
+		In: []task{
+			{step: engine.StepDraft, world: "farming", item: 1},
+			{step: engine.StepDraft, world: "farming", item: 2},
+		},
+		WantResult: "drafting farming, farming",
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
@@ -322,7 +374,7 @@ func TestProgressPrinterConcurrent(t *testing.T) {
 	const goroutines = 64
 	var buf bytes.Buffer
 	p := newProgressPrinter(&buf, testDisplay(80), newTestClock().Now)
-	kept := engine.Event{Step: engine.StepCheck, Status: engine.StatusKept, World: "cars"}
+	kept := engine.Event{Step: engine.StepGate, Status: engine.StatusKept, World: "cars"}
 	quiet := engine.Event{Step: engine.StepDraft, Status: engine.StatusDone, World: "cars"}
 	var wg sync.WaitGroup
 	for range goroutines {
@@ -334,7 +386,7 @@ func TestProgressPrinterConcurrent(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	want := strings.Repeat("  ✓ cars              kept\n", goroutines)
+	want := strings.Repeat("  ✓ cars                    passed\n", goroutines)
 	if diff := cmp.Diff(want, buf.String()); diff != "" {
 		t.Errorf("mismatch (-want +got):\n%s", diff)
 	}
@@ -375,7 +427,7 @@ func TestProgressHelpers(t *testing.T) {
 
 // TestProgressFunc checks where each event goes. At a terminal every event that has a line is
 // printed and nothing is logged. Anywhere else nothing is printed, and only a failed draft or
-// a failed check is logged, at warn level, with its step, world, round, and detail on one line.
+// a failed gate call is logged, at warn level, with its step, world, round, and detail on one line.
 func TestProgressFunc(t *testing.T) {
 	t.Parallel()
 	failedDraft := engine.Event{
@@ -389,34 +441,34 @@ func TestProgressFunc(t *testing.T) {
 		Terminal  bool
 	}{{ // Test 0: A failed draft at a terminal is printed, not logged.
 		In: failedDraft, Terminal: true,
-		WantPrint: "  ✗ cars              draft failed  claude rate limited\n",
+		WantPrint: "  ✗ cars                    draft failed  claude rate limited\n",
 	}, { // Test 1: A failed draft off the terminal is logged.
 		In: failedDraft,
 		WantLog: []string{
 			"warn\tstep failed\t", `"step": "draft"`, `"world": "cars"`, `"round": 2`,
 			`"detail": "claude rate limited"`,
 		},
-	}, { // Test 2: A failed check off the terminal is logged.
+	}, { // Test 2: A failed gate call off the terminal is logged.
 		In: engine.Event{
-			Step: engine.StepCheck, Status: engine.StatusFailed, World: "sports", Round: 1,
+			Step: engine.StepGate, Status: engine.StatusFailed, World: "sports", Round: 1,
 			Detail: "bad model reply",
 		},
-		WantLog: []string{"warn\tstep failed\t", `"step": "check"`, `"world": "sports"`},
-	}, { // Test 3: A kept check off the terminal is silent.
+		WantLog: []string{"warn\tstep failed\t", `"step": "gate"`, `"world": "sports"`},
+	}, { // Test 3: A draft that passed off the terminal is silent.
 		In: engine.Event{
-			Step: engine.StepCheck, Status: engine.StatusKept, World: "cars", Round: 1, Fit: 4,
+			Step: engine.StepGate, Status: engine.StatusKept, World: "cars", Round: 1,
 		},
 	}, { // Test 4: A failed skeleton off the terminal is silent, since its error is printed.
 		In: engine.Event{Step: engine.StepSkeleton, Status: engine.StatusFailed, Detail: "x"},
-	}, { // Test 5: A failed final step off the terminal is silent, since a note is printed.
-		In: engine.Event{Step: engine.StepFinal, Status: engine.StatusFailed, Detail: "x"},
-	}, { // Test 6: A failed re-check off the terminal is silent, since a note is printed.
+	}, { // Test 5: A failed sharpen call off the terminal is silent, since a note is printed.
+		In: engine.Event{Step: engine.StepSharpen, Status: engine.StatusFailed, Detail: "x"},
+	}, { // Test 6: A failed recheck off the terminal is silent, since a note is printed.
 		In: engine.Event{Step: engine.StepRecheck, Status: engine.StatusFailed, Detail: "x"},
-	}, { // Test 7: A first draft at a terminal prints the round heading.
-		In: engine.Event{
-			Step: engine.StepDraft, Status: engine.StatusStarted, World: "cars", Round: 1,
-		},
-		Terminal: true, WantPrint: "\nRound 1  drafting from several worlds\n",
+	}, { // Test 7: A scout at a terminal prints the round heading.
+		In:       engine.Event{Step: engine.StepScout, Status: engine.StatusStarted, Round: 1},
+		Terminal: true, WantPrint: "\nRound 1  finding images, then drafting from the best\n",
+	}, { // Test 8: A failed judge call off the terminal is silent, since a note is printed.
+		In: engine.Event{Step: engine.StepJudge, Status: engine.StatusFailed, Detail: "x"},
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {

@@ -10,13 +10,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"testing/iotest"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
@@ -35,74 +33,74 @@ import (
 // testSummary is the situation the tests send.
 const testSummary = "The service crashes every night and we restart it every morning."
 
-// testText returns the text output for a run the mock model carries to the end with an analogy
-// from world.
-func testText(world string) string {
-	return `What stands for what:
-- topping off the oil -> restarting the service
-- the leak -> the memory bug
-
-Where it breaks:
-Oil leaks are steady, but our crashes come in bursts.
-
-World: ` + world + `
-
-Say it like this:
-We keep topping off the oil. The leak only grows.
-`
+// testWorlds holds the worlds the mock model's scout keeps in each round.
+var testWorlds = [2][]string{ //nolint:gochecknoglobals // Not modified, simplifies testing.
+	{"the sea", "theater", "farming", "choirs", "wolves", "courtrooms"},
+	{"funerals", "chess", "beekeeping", "ballet", "mining", "circuses"},
 }
 
-// testDraftText is the text output when the checked draft from cars stands in for the polished
-// analogy.
-const testDraftText = `What stands for what:
-- topping off the oil -> restarting the service
-- the leak -> the memory bug
-
-Where it breaks:
-Oil leaks are steady, but our crashes come in bursts.
-
-World: cars
-
-Say it like this:
-We keep topping off the oil instead of fixing the leak.
-`
-
-// testWorkSkeleton is the skeleton part of the work for a run against the mock model.
-const testWorkSkeleton = `Skeleton:
-
-  Players
-    the ops team  restarts the service every morning
-
-  Constraint        two engineers this quarter
-  Tradeoff          a week on the fix delays the next feature
-  Cost of inaction  the crashes grow until restarts stop working
-  Decision          spend a week fixing the leak now
-  Point             the restarts cost more than the fix
-
-  Cause and effect
-    1. A memory leak builds up overnight.
-    2. The service crashes.
-    3. Someone restarts it each morning.
-
-Candidates:
-
-`
-
-// testRule returns the divider line for a candidate titled title, at a width of 80.
-func testRule(title string) string {
-	return "  ── " + title + " " + strings.Repeat("─", 80-6-utf8.RuneCountInString(title)) + "\n"
-}
-
-// testWorkRecheck returns the work for the check of the polished analogy. One that failed its
-// check is printed with its text and problems.
-func testWorkRecheck(kept bool) string {
-	if kept {
-		return "\nPolished analogy:\n\n" + testRule("cars · round 1 · kept · fit 4/5") +
-			"    Problems: none\n"
+// testLines returns the text output for finalists from worlds, best first, when each one's
+// one-liner is what line makes of its world.
+func testLines(line func(world string) string, worlds ...string) string {
+	var b strings.Builder
+	b.WriteString("What stands for what:\n- the bear -> the memory bug\n" +
+		"- the feeding -> the restarts\n\nWhere it breaks:\nA bear can leave.\n\n" +
+		"World: " + worlds[0] + "\n\n")
+	switch len(worlds) {
+	case 2:
+		b.WriteString("One more:\n\n")
+	case 3:
+		b.WriteString("Two more:\n\n")
 	}
-	return "\nPolished analogy:\n\n" + testRule("cars · round 1 · dropped · fit 2/5") +
-		"    " + testAnalogy().Spoken + "\n\n" +
-		"    Problems\n    - the cause and effect run backward\n"
+	for _, w := range slices.Backward(worlds[1:]) {
+		b.WriteString("  " + w + "\n    " + line(w) + "\n\n    " + testCandidate(w).Spoken +
+			"\n\n    Breaks: A bear can leave.\n\n")
+	}
+	b.WriteString("Say it like this:\n" + line(worlds[0]) + "\n\nor, with a moment longer:\n" +
+		testCandidate(worlds[0]).Spoken + "\n")
+	return b.String()
+}
+
+// testText returns the text output for a run the mock model carries to the end, with sharpened
+// finalists from worlds, best first. With no worlds it is the output of a clean run.
+func testText(worlds ...string) string {
+	if len(worlds) == 0 {
+		worlds = testWorlds[0][:3]
+	}
+	return testLines(func(w string) string { return testSharp(w).OneLiner }, worlds...)
+}
+
+// testDraftText returns the text output of a clean run when each checked draft stands in for its
+// sharpened text.
+func testDraftText() string {
+	return testLines(func(w string) string { return testCandidate(w).OneLiner }, testWorlds[0][:3]...)
+}
+
+// testWorkText returns the text a run prints when it shows its work, for the result the engine
+// itself gives against model: the work and the finalists, or the work alone when nothing
+// passed.
+func testWorkText(t *testing.T, model *testModel) string {
+	t.Helper()
+	res, err := engine.New(model).Run(t.Context(), engine.Input{Summary: testSummary})
+	var buf bytes.Buffer
+	plain := render.NewStyle(false)
+	switch {
+	case errors.Is(err, engine.ErrNoFit):
+		err = render.Work(&buf, res, plain, 80)
+	case err == nil:
+		err = render.Text(&buf, res, true, plain, 80)
+	}
+	if err != nil {
+		t.Fatalf("expected work: %v", err)
+	}
+	return buf.String()
+}
+
+// testNoFitWork returns the work a run prints when the mock model drops every draft in both
+// rounds.
+func testNoFitWork(t *testing.T) string {
+	t.Helper()
+	return testWorkText(t, &testModel{Replies: testReplies(t, testVerdict(false))})
 }
 
 // errTestWrite is returned by testFailWriter.
@@ -150,6 +148,10 @@ func testSkeleton() engine.Skeleton {
 		CostOfInaction: "the crashes grow until restarts stop working",
 		Decision:       "spend a week fixing the leak now",
 		Point:          "the restarts cost more than the fix",
+		Belief:         "the restart is free",
+		Turn:           "the restart is what lets the leak grow",
+		Stakes:         "a night of orders, gone for good",
+		Moves:          []engine.Move{engine.MoveTrap},
 		Chain: []string{
 			"A memory leak builds up overnight.",
 			"The service crashes.",
@@ -158,73 +160,141 @@ func testSkeleton() engine.Skeleton {
 	}
 }
 
-// testMappings returns the mappings in the mock model's drafts and final analogy.
-func testMappings() []engine.Mapping {
-	return []engine.Mapping{
-		{Analogy: "topping off the oil", Real: "restarting the service"},
-		{Analogy: "the leak", Real: "the memory bug"},
+// testScouted returns twenty images, keeping the ones from worlds. The moves differ, so the
+// finalists are the best three.
+func testScouted(worlds ...string) engine.Scouted {
+	var s engine.Scouted
+	for i := range 20 {
+		world := fmt.Sprintf("spare world %d", i+1)
+		if i < len(worlds) {
+			world = worlds[i]
+			s.Keep = append(s.Keep, i+1)
+		}
+		s.Images = append(s.Images, engine.Image{
+			World: world, Scene: "Someone feeds a bear.", Mechanism: "it comes back",
+			Move: engine.Move(engine.MoveTrap.Enum()[i%len(engine.MoveTrap.Enum())]),
+		})
 	}
+	return s
 }
 
-// testCandidate returns the candidate the mock model drafts for every world.
-func testCandidate() engine.Candidate {
+// testCandidate returns the draft the mock model writes for world.
+func testCandidate(world string) engine.Candidate {
 	return engine.Candidate{
-		Spoken:       "We keep topping off the oil instead of fixing the leak.",
-		Mappings:     testMappings(),
-		DecisionLine: "Put the car on the lift this week.",
-		BreaksDown:   "Oil leaks are steady, but our crashes come in bursts.",
+		World:    world,
+		Move:     engine.MoveTrap,
+		OneLiner: "We keep feeding the bear from " + world + ".",
+		Spoken:   "We keep feeding the bear from " + world + ". It brought a friend.",
+		Mappings: []engine.Mapping{
+			{Analogy: "the bear", Real: "the memory bug"},
+			{Analogy: "the feeding", Real: "the restarts"},
+		},
+		BreaksDown: "A bear can leave.",
 	}
 }
 
-// testAnalogy returns the final analogy in the mock model's reply. The engine fills in the
-// world.
-func testAnalogy() engine.Analogy {
-	return engine.Analogy{
-		Spoken:     "We keep topping off the oil. The leak only grows.",
-		Mappings:   testMappings(),
-		BreaksDown: "Oil leaks are steady, but our crashes come in bursts.",
-	}
+// testSharp returns the sharpened form of testCandidate.
+func testSharp(world string) engine.Candidate {
+	c := testCandidate(world)
+	c.OneLiner = "Stop feeding the bear from " + world + "."
+	return c
 }
 
-// testVerdict returns a verdict that keeps a candidate when pass is true and drops it
+// testVerdict returns a verdict that passes a comparison when pass is true and drops it
 // otherwise.
 func testVerdict(pass bool) engine.Verdict {
 	if pass {
-		return engine.Verdict{SameShape: true, FamiliarWorld: true, PointsAtDecision: true, Fit: 4}
+		return engine.Verdict{Conclusion: "the restarts make it worse"}
 	}
 	return engine.Verdict{
-		FamiliarWorld:    true,
-		PointsAtDecision: true,
-		Fit:              2,
-		Problems:         []string{"the cause and effect run backward"},
+		Conclusion: "somebody should have known better",
+		Fails:      []engine.Fail{engine.FailTalksDown},
+		Problems:   []string{"it scolds the listener"},
 	}
 }
 
-// testReplies returns the mock model's reply for each step, with every check and the re-check
-// answered by v.
-func testReplies(t *testing.T, v engine.Verdict) map[engine.Step]string {
+// testReply returns the mock model's reply to a prompt.
+type testReply func(prompt string) string
+
+// testJSON returns v as JSON. It panics on a value that does not encode, a mistake in the test.
+func testJSON(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
+}
+
+// testBetween returns the part of s between the first open and the close after it, or "" when
+// open is missing.
+func testBetween(s, open, end string) string {
+	_, rest, _ := strings.Cut(s, open)
+	out, _, _ := strings.Cut(rest, end)
+	return out
+}
+
+// testScout answers a scout prompt. It keeps the worlds the speaker asked for ahead of its own,
+// and has other worlds of its own for a prompt that lists what was already tried.
+func testScout(prompt string) string {
+	own := testWorlds[0]
+	if strings.Contains(prompt, "<tried>") {
+		own = testWorlds[1]
+	}
+	asked := strings.TrimSpace(testBetween(prompt, "and keep it:\n- ", "\n\n"))
+	if asked == "" {
+		return testJSON(testScouted(own...))
+	}
+	worlds := slices.Concat(strings.Split(asked, "\n- "), own)
+	return testJSON(testScouted(worlds[:engine.MaxWorlds]...))
+}
+
+// testJudge answers a judge prompt. Both calls rank the drafts in the scout's order, which the
+// first call lists them in and the second reverses.
+func testJudge(prompt string) string {
+	var labels []string
+	for line := range strings.Lines(testBetween(prompt, "<finalists>", "</finalists>")) {
+		if line = strings.TrimSpace(line); len(line) == 1 {
+			labels = append(labels, line)
+		}
+	}
+	if !slices.Contains(labels, "A") {
+		slices.Reverse(labels)
+	}
+	return testJSON(engine.Ranking{Order: labels, Note: "it bites back"})
+}
+
+// testReplies returns the mock model's reply for each step, with every gate and recheck answered
+// by v.
+func testReplies(t *testing.T, v engine.Verdict) map[engine.Step]testReply {
 	t.Helper()
 	return testRepliesWith(t, v, v)
 }
 
-// testRepliesWith returns the mock model's reply for each step, with every check of a draft
-// answered by check and the re-check of the polished analogy answered by recheck.
-func testRepliesWith(t *testing.T, check, recheck engine.Verdict) map[engine.Step]string {
+// testRepliesWith returns the mock model's reply for each step, with every gate of a draft
+// answered by gate and every recheck of a sharpened text answered by recheck.
+func testRepliesWith(t *testing.T, gate, recheck engine.Verdict) map[engine.Step]testReply {
 	t.Helper()
-	parts := map[engine.Step]any{
-		engine.StepSkeleton: testSkeleton(),
-		engine.StepDraft:    testCandidate(),
-		engine.StepCheck:    check,
-		engine.StepFinal:    testAnalogy(),
-		engine.StepRecheck:  recheck,
+	return map[engine.Step]testReply{
+		engine.StepSkeleton: func(string) string { return testJSON(testSkeleton()) },
+		engine.StepScout:    testScout,
+		engine.StepDraft: func(prompt string) string {
+			return testJSON(testCandidate(testBetween(prompt, "<image>\nWorld: ", "\n")))
+		},
+		engine.StepGate:  func(string) string { return testJSON(gate) },
+		engine.StepJudge: testJudge,
+		engine.StepSharpen: func(prompt string) string {
+			return testJSON(testSharp(testBetween(prompt, "<world>", "</world>")))
+		},
+		engine.StepRecheck: func(string) string { return testJSON(recheck) },
 	}
-	replies := make(map[engine.Step]string, len(parts))
-	for step, part := range parts {
-		b, err := json.Marshal(part)
-		if err != nil {
-			t.Fatalf("marshal %s reply: %v", step, err)
-		}
-		replies[step] = string(b)
+}
+
+// testPassOnly returns replies whose gate passes only drafts from worlds.
+func testPassOnly(t *testing.T, worlds ...string) map[engine.Step]testReply {
+	t.Helper()
+	replies := testReplies(t, testVerdict(true))
+	replies[engine.StepGate] = func(prompt string) string {
+		return testJSON(testVerdict(slices.Contains(worlds, testBetween(prompt, "<world>", "</world>"))))
 	}
 	return replies
 }
@@ -234,7 +304,7 @@ func testRepliesWith(t *testing.T, check, recheck engine.Verdict) map[engine.Ste
 // use.
 type testModel struct {
 	// Replies maps each step to its reply.
-	Replies map[engine.Step]string
+	Replies map[engine.Step]testReply
 	// StepErr maps a step to the error that fails every call of that step.
 	StepErr map[engine.Step]error
 	// Err, when set, fails every call.
@@ -260,7 +330,7 @@ func (m *testModel) Complete(_ context.Context, req engine.Request) (string, err
 	if !ok {
 		return "", fmt.Errorf("test model has no reply for step %q", req.Step)
 	}
-	return reply, nil
+	return reply(req.Prompt), nil
 }
 
 // Requests returns a copy of the requests so far.
@@ -327,46 +397,6 @@ func (r *testCLI) run(ctx context.Context, c engine.Completer, stdin string, arg
 	return root.ExecuteContext(ctx)
 }
 
-// testWorkCandidates returns the candidates table and one block per candidate, for one
-// candidate per world, all with the same verdict. Each list of worlds is one round, in order.
-func testWorkCandidates(kept bool, rounds ...[]string) string {
-	verdict := testVerdict(kept)
-	status, problems := "kept", "    Problems: none\n"
-	if !kept {
-		status = "dropped"
-		problems = "    Problems\n    - " + strings.Join(verdict.Problems, "\n    - ") + "\n"
-	}
-	worldCol := len("World")
-	for _, worlds := range rounds {
-		for _, w := range worlds {
-			worldCol = max(worldCol, len(w))
-		}
-	}
-	fit := strconv.Itoa(verdict.Fit) + "/5"
-	var b strings.Builder
-	fmt.Fprintf(&b, "  %-*s  Round  Verdict  Fit\n", worldCol, "World")
-	for i, worlds := range rounds {
-		for _, w := range worlds {
-			fmt.Fprintf(&b, "  %-*s  %-5d  %-7s  %s\n", worldCol, w, i+1, status, fit)
-		}
-	}
-	for i, worlds := range rounds {
-		for _, w := range worlds {
-			b.WriteString("\n" + testRule(fmt.Sprintf("%s · round %d · %s · fit %s", w, i+1, status, fit)))
-			b.WriteString("    " + testCandidate().Spoken + "\n\n" + problems)
-		}
-	}
-	return b.String()
-}
-
-// testNoFitWork returns the work a run prints when the mock model drops every draft in both
-// rounds.
-func testNoFitWork() string {
-	return testWorkSkeleton + testWorkCandidates(false,
-		[]string{"cars", "kitchens", "construction", "sports"},
-		[]string{"home plumbing", "gardening", "air travel", "household budgets"})
-}
-
 // TestRootRun checks full text runs against the mock model: each way of giving the summary,
 // the flags that shape the output, and the options the client gets. A summary that starts
 // with a word such as help or version runs like any other, since ferry has no subcommands.
@@ -384,59 +414,67 @@ func TestRootRun(t *testing.T) {
 		WantSummary string
 		Args        []string
 		WantOpts    claude.Options
-	}{{ // Test 0: A quoted summary prints the four parts as text.
-		Args: []string{testSummary}, WantResult: testText("cars"), WantOpts: defaultOpts,
+	}{{ // Test 0: A quoted summary prints the finalists as text.
+		Args: []string{testSummary}, WantResult: testText(), WantOpts: defaultOpts,
 	}, { // Test 1: A summary split across arguments works the same.
 		Args:       strings.Fields(testSummary),
-		WantResult: testText("cars"), WantOpts: defaultOpts,
+		WantResult: testText(), WantOpts: defaultOpts,
 	}, { // Test 2: A summary in a file.
 		Args:       []string{"--file", file},
-		WantResult: testText("cars"), WantOpts: defaultOpts,
+		WantResult: testText(), WantOpts: defaultOpts,
 	}, { // Test 3: A summary piped on stdin.
-		Stdin: testSummary, WantResult: testText("cars"), WantOpts: defaultOpts,
+		Stdin: testSummary, WantResult: testText(), WantOpts: defaultOpts,
 	}, { // Test 4: A file of - reads stdin.
 		Args: []string{"--file", "-"}, Stdin: testSummary,
-		WantResult: testText("cars"), WantOpts: defaultOpts,
+		WantResult: testText(), WantOpts: defaultOpts,
 	}, { // Test 5: A preferred world wins and names the output's world.
 		Args:       []string{"--world", "sports", testSummary},
-		WantResult: testText("sports"), WantOpts: defaultOpts,
+		WantResult: testText("sports", "the sea", "theater"), WantOpts: defaultOpts,
 	}, { // Test 6: Model, effort, and timeout reach the client, with the effort lowered and the
 		// larger reply cap that the max effort gets.
 		Args: []string{
 			"--model", "claude-test", "--effort", "MAX", "--timeout", "30s", testSummary,
 		},
-		WantResult: testText("cars"),
+		WantResult: testText(),
 		WantOpts: claude.Options{
 			Model:     "claude-test",
 			Effort:    "max",
 			MaxTokens: claude.DeepMaxTokens,
 			Timeout:   30 * time.Second,
 		},
-	}, { // Test 7: Show work adds the skeleton, every candidate, and the check of the polish.
-		Args: []string{"--show-work", testSummary},
-		WantResult: testWorkSkeleton +
-			testWorkCandidates(true, []string{"cars", "kitchens", "construction", "sports"}) +
-			testWorkRecheck(true) + "\n" + testText("cars"),
-		WantOpts: defaultOpts,
+	}, { // Test 7: Show work puts everything the run did ahead of the finalists.
+		Args:       []string{"--show-work", testSummary},
+		WantResult: testWorkText(t, &testModel{Replies: testReplies(t, testVerdict(true))}),
+		WantOpts:   defaultOpts,
 	}, { // Test 8: --pretty without --json leaves the text alone.
 		Args:       []string{"--pretty", testSummary},
-		WantResult: testText("cars"), WantOpts: defaultOpts,
+		WantResult: testText(), WantOpts: defaultOpts,
 	}, { // Test 9: A summary that starts with help is a summary, not a command.
 		Args:        []string{"help", "me", "explain", "this"},
 		WantSummary: "help me explain this",
-		WantResult:  testText("cars"), WantOpts: defaultOpts,
+		WantResult:  testText(), WantOpts: defaultOpts,
 	}, { // Test 10: A summary that starts with version is a summary.
 		Args:        []string{"version", "of", "events"},
 		WantSummary: "version of events",
-		WantResult:  testText("cars"), WantOpts: defaultOpts,
+		WantResult:  testText(), WantOpts: defaultOpts,
 	}, { // Test 11: A summary that starts with completion is a summary.
 		Args:        []string{"completion", "is", "late"},
 		WantSummary: "completion is late",
-		WantResult:  testText("cars"), WantOpts: defaultOpts,
+		WantResult:  testText(), WantOpts: defaultOpts,
 	}, { // Test 12: The single word help is a summary too.
 		Args:        []string{"help"},
 		WantSummary: "help",
-		WantResult:  testText("cars"), WantOpts: defaultOpts,
+		WantResult:  testText(), WantOpts: defaultOpts,
+	}, { // Test 13: A step's own model reaches the client beside the model for the rest.
+		Args:       []string{"--step-model", "scout=claude-other", testSummary},
+		WantResult: testText(),
+		WantOpts: claude.Options{
+			Model:      claude.DefaultModel,
+			StepModels: map[engine.Step]string{engine.StepScout: "claude-other"},
+			Effort:     claude.DefaultEffort,
+			MaxTokens:  claude.DefaultMaxTokens,
+			Timeout:    5 * time.Minute,
+		},
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
@@ -473,8 +511,6 @@ func TestRootRun(t *testing.T) {
 // TestRootJSON checks that --json prints the whole result, compact by default and indented
 // with --pretty.
 func TestRootJSON(t *testing.T) {
-	wantAnalogy := testAnalogy()
-	wantAnalogy.World = "cars"
 	tests := []struct {
 		Args       []string
 		WantIndent bool
@@ -504,20 +540,31 @@ func TestRootJSON(t *testing.T) {
 				t.Fatalf("unmarshal %q: %v", out, err)
 			}
 			empty := cmpopts.EquateEmpty()
-			if diff := cmp.Diff(wantAnalogy, got.Analogy, empty); diff != "" {
-				t.Errorf("analogy mismatch (-want +got):\n%s", diff)
+			var worlds, lines []string
+			for _, f := range got.Finalists {
+				worlds, lines = append(worlds, f.Candidate.World), append(lines, f.Candidate.OneLiner)
+				if f.Note != "" || f.Sharpened == nil || !f.Verdict.Passed() {
+					t.Errorf("finalist = %+v, want a sharpened text that passed, with no note", f)
+				}
+			}
+			if diff := cmp.Diff(testWorlds[0][:3], worlds); diff != "" {
+				t.Errorf("finalists mismatch (-want +got):\n%s", diff)
+			}
+			wantLines := []string{
+				testSharp("the sea").OneLiner, testSharp("theater").OneLiner, testSharp("farming").OneLiner,
+			}
+			if diff := cmp.Diff(wantLines, lines); diff != "" {
+				t.Errorf("one-liners mismatch (-want +got):\n%s", diff)
 			}
 			if diff := cmp.Diff(testSkeleton(), got.Skeleton, empty); diff != "" {
 				t.Errorf("skeleton mismatch (-want +got):\n%s", diff)
 			}
-			if diff := cmp.Diff(4, len(got.Checked)); diff != "" {
-				t.Errorf("candidate count mismatch (-want +got):\n%s", diff)
+			counts := []int{len(got.Scouted), len(got.Checked), len(got.Judged)}
+			if diff := cmp.Diff([]int{1, 6, 2}, counts); diff != "" {
+				t.Errorf("scouted, checked, and judged counts mismatch (-want +got):\n%s", diff)
 			}
-			if got.Recheck == nil || !got.Recheck.Kept {
-				t.Errorf("recheck = %+v, want a kept check of the polished analogy", got.Recheck)
-			}
-			if strings.Contains(out, `"note"`) {
-				t.Errorf("stdout holds a note for a clean run:\n%s", out)
+			if strings.Contains(out, `"notes"`) {
+				t.Errorf("stdout holds notes for a clean run:\n%s", out)
 			}
 		})
 	}
@@ -544,6 +591,7 @@ func TestRootReminder(t *testing.T) {
 	}, { // Test 5: Every flag at once.
 		Args: []string{
 			"--audience", "the board", "--world", "sports", "--model", "claude-test",
+			"--step-model", "judge=claude-other",
 			"--effort", "low", "--json", "--pretty", "--show-work", "--timeout", "1m",
 			"--log-level", "warn", testSummary,
 		},
@@ -650,7 +698,7 @@ func TestRootErrors(t *testing.T) {
 	}, { // Test 13: A duration that does not parse in the environment, before the reminder.
 		Env: map[string]string{"FERRY_TIMEOUT": "soon"}, Args: []string{testSummary},
 		Want: config.ErrValue, WantCode: 2,
-	}, { // Test 14: More preferred worlds than one round drafts, before the reminder.
+	}, { // Test 14: More preferred worlds than one round takes, before the reminder.
 		Args: []string{"--world", "a,b,c,d,e,f,g", testSummary}, Want: ErrUsage, WantCode: 2,
 	}, { // Test 15: Too many worlds from the environment, before the reminder.
 		Env: map[string]string{"FERRY_WORLD": "a,b,c,d,e,f,g"}, Args: []string{testSummary},
@@ -673,6 +721,9 @@ func TestRootErrors(t *testing.T) {
 	}, { // Test 21: Stdin padded with blank space past the read cap is rejected, never cut.
 		Stdin: "The first part." + strings.Repeat("\n", readCap) + "The second part.",
 		Want:  ErrInputTooLong, WantCode: 2, WantStderr: reminder + "\n",
+	}, { // Test 22: A model for a step ferry does not have, before the reminder.
+		Args: []string{"--step-model", "polish=claude-other", testSummary},
+		Want: ErrUsage, WantCode: 2,
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
@@ -704,8 +755,8 @@ func TestRootErrors(t *testing.T) {
 	}
 }
 
-// TestRootNoFit checks that a run where no analogy holds up exits with the no-fit code and
-// still prints the work that was paid for: every candidate from both rounds as text, with or
+// TestRootNoFit checks that a run where nothing holds up exits with the no-fit code and
+// still prints the work that was paid for: every draft from both rounds as text, with or
 // without --show-work, and the partial result as JSON with --json.
 func TestRootNoFit(t *testing.T) {
 	tests := []struct {
@@ -713,9 +764,9 @@ func TestRootNoFit(t *testing.T) {
 		WantText string
 		WantJSON bool
 	}{{ // Test 0: Text output prints the work without being asked.
-		Args: []string{testSummary}, WantText: testNoFitWork(),
+		Args: []string{testSummary}, WantText: testNoFitWork(t),
 	}, { // Test 1: Show work prints the same work, once.
-		Args: []string{"--show-work", testSummary}, WantText: testNoFitWork(),
+		Args: []string{"--show-work", testSummary}, WantText: testNoFitWork(t),
 	}, { // Test 2: JSON output prints the partial result.
 		Args: []string{"--json", testSummary}, WantJSON: true,
 	}, { // Test 3: JSON output with show work prints the partial result once.
@@ -735,7 +786,7 @@ func TestRootNoFit(t *testing.T) {
 			if diff := cmp.Diff(reminder+"\n", cli.Stderr.String()); diff != "" {
 				t.Errorf("stderr mismatch (-want +got):\n%s", diff)
 			}
-			if diff := cmp.Diff(17, len(model.Requests())); diff != "" {
+			if diff := cmp.Diff(27, len(model.Requests())); diff != "" {
 				t.Errorf("model call count mismatch (-want +got):\n%s", diff)
 			}
 			out := cli.Stdout.String()
@@ -753,39 +804,51 @@ func TestRootNoFit(t *testing.T) {
 				t.Fatalf("unmarshal %q: %v", out, err)
 			}
 			empty := cmpopts.EquateEmpty()
-			if diff := cmp.Diff(engine.Analogy{}, got.Analogy, empty); diff != "" {
-				t.Errorf("analogy mismatch (-want +got):\n%s", diff)
+			if len(got.Finalists) != 0 {
+				t.Errorf("finalists = %+v, want none", got.Finalists)
 			}
 			if diff := cmp.Diff(testSkeleton(), got.Skeleton, empty); diff != "" {
 				t.Errorf("skeleton mismatch (-want +got):\n%s", diff)
 			}
-			if diff := cmp.Diff(8, len(got.Checked)); diff != "" {
-				t.Errorf("candidate count mismatch (-want +got):\n%s", diff)
-			}
-			if diff := cmp.Diff(2, got.Rounds); diff != "" {
-				t.Errorf("rounds mismatch (-want +got):\n%s", diff)
+			counts := []int{len(got.Scouted), len(got.Checked), len(got.Judged)}
+			if diff := cmp.Diff([]int{2, 12, 0}, counts); diff != "" {
+				t.Errorf("scouted, checked, and judged counts mismatch (-want +got):\n%s", diff)
 			}
 			for _, c := range got.Checked {
-				if c.Kept || c.Verdict.Fit != 2 {
-					t.Errorf("candidate %s = kept %t at fit %d, want dropped at fit 2",
-						c.Candidate.World, c.Kept, c.Verdict.Fit)
+				if diff := cmp.Diff(testVerdict(false), c.Verdict, empty); diff != "" {
+					t.Errorf("%s verdict mismatch (-want +got):\n%s", c.Candidate.World, diff)
 				}
 			}
 		})
 	}
 }
 
-// TestRootNote checks that a run whose result is not a clean polished analogy still exits 0,
-// prints the analogy that passed the check, and says what happened in one note line on
-// stderr, terminal or not.
+// TestRootNote checks that a run that did not go as planned still exits 0, prints what passed the
+// gate, and says what happened on stderr, terminal or not, with one line for each note: the
+// run's own notes first, then each finalist's with its world in front.
 func TestRootNote(t *testing.T) {
 	const (
-		polishNote = "ferry: note: polish failed, this is the checked draft: " +
-			"model call: final step: final exploded\n"
-		recheckNote = "ferry: note: the polished analogy did not pass its check, " +
-			"this is the checked draft: the cause and effect run backward\n"
+		sharpNote   = "sharpening failed, so this is the draft that passed: model call: sharpen step: no luck"
+		recheckNote = "the sharpened text did not pass its check, so this is the draft that passed: " +
+			"talks down: it scolds the listener"
+		judgeNote = "both rankings failed, so these are in the order the images were found: " +
+			"model call: judge step: no luck model call: judge step: no luck"
+		oneNote = "only one draft passed the check, so there are no others to show"
+		twoNote = "only 2 drafts passed the check, so there are fewer to show"
 	)
-	errFinal := errors.New("final exploded")
+	stderr := func(notes ...string) string {
+		return reminder + "\nferry: note: " + strings.Join(notes, "\nferry: note: ") + "\n"
+	}
+	each := func(note string) []string {
+		return []string{"the sea: " + note, "theater: " + note, "farming: " + note}
+	}
+	failStep := func(step engine.Step) *testModel {
+		return &testModel{
+			Replies: testReplies(t, testVerdict(true)),
+			StepErr: map[engine.Step]error{step: errors.New("no luck")},
+		}
+	}
+	recheckDrops := testRepliesWith(t, testVerdict(true), testVerdict(false))
 	tests := []struct {
 		Model      *testModel
 		Args       []string
@@ -793,33 +856,35 @@ func TestRootNote(t *testing.T) {
 		WantStderr string
 		WantNote   string
 		WantCalls  int
-	}{{ // Test 0: A failed final step prints the checked draft and a note.
-		Model: &testModel{
-			Replies: testReplies(t, testVerdict(true)),
-			StepErr: map[engine.Step]error{engine.StepFinal: errFinal},
-		},
-		Args: []string{testSummary}, WantStdout: testDraftText,
-		WantStderr: reminder + "\n" + polishNote, WantCalls: 10,
-	}, { // Test 1: A polished text that fails its check gives way to the draft, with a note.
-		Model: &testModel{Replies: testRepliesWith(t, testVerdict(true), testVerdict(false))},
-		Args:  []string{testSummary}, WantStdout: testDraftText,
-		WantStderr: reminder + "\n" + recheckNote, WantCalls: 11,
-	}, { // Test 2: Show work prints the polished text that failed, after the candidates.
-		Model: &testModel{Replies: testRepliesWith(t, testVerdict(true), testVerdict(false))},
-		Args:  []string{"--show-work", testSummary},
-		WantStdout: testWorkSkeleton +
-			testWorkCandidates(true, []string{"cars", "kitchens", "construction", "sports"}) +
-			testWorkRecheck(false) + "\n" + testDraftText,
-		WantStderr: reminder + "\n" + recheckNote, WantCalls: 11,
-	}, { // Test 3: JSON output carries the note too, and stderr still says it.
-		Model: &testModel{
-			Replies: testReplies(t, testVerdict(true)),
-			StepErr: map[engine.Step]error{engine.StepFinal: errFinal},
-		},
-		Args: []string{"--json", testSummary},
-		WantNote: "polish failed, this is the checked draft: " +
-			"model call: final step: final exploded",
-		WantStderr: reminder + "\n" + polishNote, WantCalls: 10,
+	}{{ // Test 0: Failed sharpen calls leave the checked drafts, each with its note.
+		Model: failStep(engine.StepSharpen),
+		Args:  []string{testSummary}, WantStdout: testDraftText(),
+		WantStderr: stderr(each(sharpNote)...), WantCalls: 19,
+	}, { // Test 1: Sharpened texts that fail their check give way to the drafts.
+		Model: &testModel{Replies: recheckDrops},
+		Args:  []string{testSummary}, WantStdout: testDraftText(),
+		WantStderr: stderr(each(recheckNote)...), WantCalls: 22,
+	}, { // Test 2: Show work prints the sharpened texts that failed too.
+		Model:      &testModel{Replies: recheckDrops},
+		Args:       []string{"--show-work", testSummary},
+		WantStdout: testWorkText(t, &testModel{Replies: recheckDrops}),
+		WantStderr: stderr(each(recheckNote)...), WantCalls: 22,
+	}, { // Test 3: JSON output carries the notes too, and stderr still says them.
+		Model: failStep(engine.StepSharpen),
+		Args:  []string{"--json", testSummary}, WantNote: sharpNote,
+		WantStderr: stderr(each(sharpNote)...), WantCalls: 19,
+	}, { // Test 4: Failed judge calls leave the scout's order and one note about the run.
+		Model: failStep(engine.StepJudge),
+		Args:  []string{testSummary}, WantStdout: testText(),
+		WantStderr: stderr(judgeNote), WantCalls: 22,
+	}, { // Test 5: One survivor of two rounds skips the judges.
+		Model: &testModel{Replies: testPassOnly(t, "chess")},
+		Args:  []string{testSummary}, WantStdout: testText("chess"),
+		WantStderr: stderr(oneNote), WantCalls: 29,
+	}, { // Test 6: Two survivors, one from each round.
+		Model: &testModel{Replies: testPassOnly(t, "wolves", "chess")},
+		Args:  []string{testSummary}, WantStdout: testText("wolves", "chess"),
+		WantStderr: stderr(twoNote), WantCalls: 33,
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
@@ -843,11 +908,17 @@ func TestRootNote(t *testing.T) {
 			if err := json.Unmarshal(cli.Stdout.Bytes(), &got); err != nil {
 				t.Fatalf("unmarshal %q: %v", cli.Stdout.String(), err)
 			}
-			if diff := cmp.Diff(test.WantNote, got.Note); diff != "" {
-				t.Errorf("note mismatch (-want +got):\n%s", diff)
+			for _, f := range got.Finalists {
+				if diff := cmp.Diff(test.WantNote, f.Note); diff != "" {
+					t.Errorf("%s note mismatch (-want +got):\n%s", f.Candidate.World, diff)
+				}
+				want := testCandidate(f.Candidate.World).OneLiner
+				if diff := cmp.Diff(want, f.Candidate.OneLiner); diff != "" {
+					t.Errorf("one-liner mismatch (-want +got):\n%s", diff)
+				}
 			}
-			if diff := cmp.Diff(testCandidate().Spoken, got.Analogy.Spoken); diff != "" {
-				t.Errorf("spoken mismatch (-want +got):\n%s", diff)
+			if diff := cmp.Diff(3, len(got.Finalists)); diff != "" {
+				t.Errorf("finalist count mismatch (-want +got):\n%s", diff)
 			}
 		})
 	}
@@ -867,18 +938,18 @@ func TestRootTerminal(t *testing.T) {
 		Stdin: testSummary, WantPrompt: 1,
 		WantLines: []string{
 			promptText + "\n\n", "\nRead the situation  0s\n",
-			"\nRound 1  drafting from several worlds\n",
-			"  ✓ cars              kept     4/5\n", "  ✓ kitchens          kept     4/5\n",
-			"\nPolishing the cars analogy\n", "  ✓ polished          kept     4/5\n",
-			"\nDone in 0s · 11 calls\n\n",
+			"\nRound 1  finding images, then drafting from the best\n",
+			"  ✓ the sea                 passed\n", "  ✓ courtrooms              passed\n",
+			"\nRanking what held up\n", "\nSharpening the best\n",
+			"\nDone in 0s · 22 calls\n\n",
 		},
 	}, { // Test 1: A summary given as arguments gets the progress lines and no prompt.
 		Args: []string{testSummary}, WantPrompt: 0,
-		WantLines: []string{"\nRead the situation  0s\n", "  ✓ cars              kept     4/5\n"},
-	}, { // Test 2: With color wanted, stderr carries emoji, pills, and meters, and stdout gets the
+		WantLines: []string{"\nRead the situation  0s\n", "  ✓ theater                 passed\n"},
+	}, { // Test 2: With color wanted, stderr carries emoji and pills, and stdout gets the
 		// styled layout. The buffers are not terminals, so the color writer strips the codes.
 		Args: []string{testSummary}, Color: true,
-		WantLines: []string{"🔒 ", "🔍 ", "  ✓ cars               KEPT      ●●●●○ 4/5\n"},
+		WantLines: []string{"🔒 ", "🔍 ", "  ✓ theater                  PASSED \n"},
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
@@ -906,7 +977,7 @@ func TestRootTerminal(t *testing.T) {
 				}
 				return
 			}
-			if diff := cmp.Diff(testText("cars"), cli.Stdout.String()); diff != "" {
+			if diff := cmp.Diff(testText(), cli.Stdout.String()); diff != "" {
 				t.Errorf("stdout mismatch (-want +got):\n%s", diff)
 			}
 			if !strings.HasPrefix(errOut, reminder+"\n") {
@@ -939,11 +1010,11 @@ func TestRootNoLeak(t *testing.T) {
 		WantLogs   []string
 	}{{ // Test 0: A clean run logs its start and finish.
 		Model:   &testModel{Replies: testReplies(t, testVerdict(true))},
-		Summary: summary, WantStdout: testText("cars"),
+		Summary: summary, WantStdout: testText(),
 		WantLogs: []string{"debug\trun started\t", "debug\trun finished\t"},
 	}, { // Test 1: A run where nothing holds up.
 		Model:   &testModel{Replies: testReplies(t, testVerdict(false))},
-		Summary: summary, Want: engine.ErrNoFit, WantStdout: testNoFitWork(),
+		Summary: summary, Want: engine.ErrNoFit, WantStdout: testNoFitWork(t),
 		WantLogs: []string{"debug\trun started\t"},
 	}, { // Test 2: A summary over the limit, with the marker at its start.
 		Model:   &testModel{Replies: testReplies(t, testVerdict(true))},
@@ -955,7 +1026,7 @@ func TestRootNoLeak(t *testing.T) {
 			StepErr: map[engine.Step]error{engine.StepDraft: errDraft},
 		},
 		Summary: summary, Want: errDraft,
-		WantLogs: []string{"debug\trun started\t", "warn\tstep failed\t", `"world": "cars"`},
+		WantLogs: []string{"debug\trun started\t", "warn\tstep failed\t", `"world": "the sea"`},
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
@@ -1005,19 +1076,19 @@ func TestRootWriteErrors(t *testing.T) {
 		Args: nil, FailErr: true, Want: ErrWrite, WantCode: 1, WantClients: 0, WantCalls: 0,
 	}, { // Test 1: A text result that cannot be written.
 		Args: []string{testSummary}, FailOut: true, Want: render.ErrWrite,
-		WantCode: 1, WantClients: 1, WantCalls: 11,
+		WantCode: 1, WantClients: 1, WantCalls: 22,
 	}, { // Test 2: A JSON result that cannot be written.
 		Args: []string{"--json", testSummary}, FailOut: true, Want: ErrWrite,
-		WantCode: 1, WantClients: 1, WantCalls: 11,
+		WantCode: 1, WantClients: 1, WantCalls: 22,
 	}, { // Test 3: The version cannot be written.
 		Args: []string{"--version"}, FailOut: true, Want: errTestWrite,
 		WantCode: 1, WantClients: 0, WantCalls: 0,
 	}, { // Test 4: The work of a no-fit run cannot be written, and the run is still a no-fit.
 		Args: []string{testSummary}, FailOut: true, NoFit: true, Want: render.ErrWrite,
-		WantCode: 3, WantClients: 1, WantCalls: 17,
+		WantCode: 3, WantClients: 1, WantCalls: 27,
 	}, { // Test 5: The partial JSON of a no-fit run cannot be written.
 		Args: []string{"--json", testSummary}, FailOut: true, NoFit: true, Want: ErrWrite,
-		WantCode: 3, WantClients: 1, WantCalls: 17,
+		WantCode: 3, WantClients: 1, WantCalls: 27,
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
@@ -1171,7 +1242,8 @@ func TestRootHelp(t *testing.T) {
 	}
 	out := cli.Stdout.String()
 	for _, want := range []string{
-		"ferry [flags] [summary...]", "--audience", "--world", "--model", "--effort", "--file",
+		"ferry [flags] [summary...]", "--audience", "--world", "--model", "--step-model", "--effort",
+		"--file",
 		"--json", "--pretty", "--show-work", "--timeout", "--log-level", "--version",
 		"FERRY_AUDIENCE",
 	} {
@@ -1226,7 +1298,7 @@ func TestRootCmdPanics(t *testing.T) {
 // line otherwise.
 func TestMessage(t *testing.T) {
 	t.Parallel()
-	text := "no analogy fit: closest was cars at fit 3: the natural fix inside the analogy is wrong"
+	text := "no analogy fit: closest was the sea: talks down: it scolds the listener"
 	tests := []struct {
 		WantResult string
 		Cols       int
@@ -1234,8 +1306,8 @@ func TestMessage(t *testing.T) {
 		Cols: 0, WantResult: "ferry: " + text,
 	}, { // Test 1: With a width the message wraps under its own first word.
 		Cols: 50,
-		WantResult: "ferry: no analogy fit: closest was cars at fit 3:\n" +
-			"       the natural fix inside the analogy is wrong",
+		WantResult: "ferry: no analogy fit: closest was the sea: talks\n" +
+			"       down: it scolds the listener",
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {

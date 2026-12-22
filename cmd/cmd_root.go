@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"time"
 
 	"charm.land/lipgloss/v2"
@@ -22,15 +23,16 @@ import (
 )
 
 // longHelp is the root command's help text.
-const longHelp = `ferry turns a plain summary of a messy situation into an analogy you can say out
-loud, such as "we keep topping off the oil instead of fixing the leak."
+const longHelp = `ferry turns a plain summary of a messy situation into a comparison you can say
+out loud, one that changes how your listener sees it.
 
 Give the summary as arguments, with --file, or on stdin. Quote it so the shell
 keeps it in one piece. Every argument is summary text, so ferry has no
-subcommands. ferry pulls out the structure of the situation, drafts analogies
-from several familiar worlds, checks each one against that structure, and prints
-the one that holds up, with what stands for what and where the comparison
-breaks.
+subcommands. ferry works out what your listener has wrong, looks for images far
+from the problem, and drafts a line from each of the best six. It checks every
+line for a wrong conclusion and for talking down, ranks what passes, and
+sharpens the best three. It prints them with the one to say last, along with
+what stands for what and where the comparison breaks.
 
 Your summary is sent to Claude. Remove names, company names, and other specifics
 from day-job material first. ferry does not scrub anything itself.
@@ -68,7 +70,7 @@ func rootCmd(newCompleter completerFactory, terminal terminalFunc) *cobra.Comman
 	}
 	cmd := &cobra.Command{
 		Use:           "ferry [flags] [summary...]",
-		Short:         "Turn a messy situation into an analogy you can say out loud.",
+		Short:         "Turn a messy situation into a line you can say out loud.",
 		Long:          longHelp,
 		Version:       resolveVersion(),
 		Args:          cobra.ArbitraryArgs,
@@ -161,6 +163,7 @@ func runRoot(cmd *cobra.Command, args []string, newCompleter completerFactory, t
 	start := time.Now()
 	logger.Debug("run started",
 		zap.String("model", s.model),
+		zap.Any("step_models", s.stepModels),
 		zap.String("effort", s.effort),
 		zap.Duration("timeout", s.timeout),
 		zap.Bool("audience_set", s.audience != ""),
@@ -173,14 +176,15 @@ func runRoot(cmd *cobra.Command, args []string, newCompleter completerFactory, t
 	if err != nil {
 		return runFailed(ctx, stdout, res, s, out, err)
 	}
+	notes := resultNotes(res)
 	logger.Debug("run finished",
-		zap.Int("rounds", res.Rounds),
-		zap.Int("candidates", len(res.Checked)),
-		zap.String("world", res.Analogy.World),
-		zap.Bool("note", res.Note != ""),
+		zap.Int("rounds", len(res.Scouted)),
+		zap.Int("drafts", len(res.Checked)),
+		zap.Int("finalists", len(res.Finalists)),
+		zap.Int("notes", len(notes)),
 		zap.Duration("elapsed", time.Since(start)),
 	)
-	printNote(stderr, res.Note, messageWidth(errTerm, stderr))
+	printNotes(stderr, messageWidth(errTerm, stderr), notes...)
 	return writeResult(stdout, res, s, out)
 }
 
@@ -233,12 +237,24 @@ func darkBackground(in, out any) bool {
 	return lipgloss.HasDarkBackground(inFile, outFile)
 }
 
-// printNote writes the engine's note about the result to w as a "ferry: note:" message, when
-// there is one, wrapped to cols when cols is above 0. It goes to stderr on every run, terminal
-// or not, so a result that is not a clean polished analogy never passes without a word.
-func printNote(w io.Writer, note string, cols int) {
-	if note = util.CollapseSpace(note); note != "" {
-		fmt.Fprintln(w, message("ferry: note: ", note, cols))
+// resultNotes returns every note about a finished run: the ones about the run, then each
+// finalist's own with its world in front, best finalist first.
+func resultNotes(res engine.Result) []string {
+	notes := slices.Clone(res.Notes)
+	for _, f := range res.Finalists {
+		if f.Note != "" {
+			notes = append(notes, f.Candidate.World+": "+f.Note)
+		}
+	}
+	return notes
+}
+
+// printNotes writes each note to w as a "ferry: note:" message, wrapped to cols when cols is
+// above 0. They go to stderr on every run, terminal or not, so a result that is not a clean one
+// never passes without a word.
+func printNotes(w io.Writer, cols int, notes ...string) {
+	for _, note := range notes {
+		fmt.Fprintln(w, message("ferry: note: ", util.CollapseSpace(note), cols))
 	}
 }
 
@@ -268,9 +284,9 @@ func interrupted(ctx context.Context, err error) error {
 	return err
 }
 
-// runFailed returns the error for an engine run that ended in err. When no analogy held up, it
+// runFailed returns the error for an engine run that ended in err. When nothing held up, it
 // first prints the work that was paid for to w, with or without --show-work: the skeleton and
-// every candidate as text, or the partial result as JSON. The user sees why each candidate was
+// every draft as text, or the partial result as JSON. The user sees why each draft was
 // dropped without running again.
 func runFailed(ctx context.Context, w io.Writer, res engine.Result, s settings, out output, err error) error {
 	err = interrupted(ctx, err)
