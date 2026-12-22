@@ -13,7 +13,7 @@ import (
 
 // Sizes of the styled output, in columns.
 const (
-	// panelMax caps the width of the headline panel so the analogy reads as a short block.
+	// panelMax caps the width of the panel with the lines to say so it reads as a short block.
 	panelMax = 84
 	// fieldLabel is the width of the right-aligned skeleton labels.
 	fieldLabel = 18
@@ -34,40 +34,69 @@ func newFancy(cols int, dark bool) fancy {
 }
 
 // textOut returns the full styled output for res: with showWork the work first, then the
-// analogy, so the output ends on the text to say.
+// finalists, so the output ends on the text to say.
 func (f fancy) textOut(res engine.Result, showWork bool) string {
-	out := f.analogy(res.Analogy)
+	out := f.finalists(res.Finalists)
 	if showWork {
 		out = f.work(res) + "\n" + out
 	}
 	return out
 }
 
-// analogy returns the winning analogy: what stands for what, where it breaks, and its world,
-// then last the spoken text in a panel with a blended border.
-func (f fancy) analogy(a engine.Analogy) string {
-	width := min(f.cols-2, panelMax)
-	panel := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForegroundBlend(f.p.accent, f.p.accent2).
-		Padding(1, 3).
-		Width(width).
-		Bold(true).
-		Foreground(f.p.text).
-		Render(a.Spoken)
+// finalists returns what stands for what in the winner, where it breaks, and its world, then the
+// other finalists with the second best last, and at the end the winner's lines in a panel.
+func (f fancy) finalists(fs []engine.Finalist) string {
+	win := winner(fs).Candidate
 	parts := []string{
 		f.title("What stands for what"),
-		f.mappings(a.Mappings),
+		f.mappings(win.Mappings),
 		"",
 		" " + fg(f.p.warn).Bold(true).Render("Where it breaks"),
-		f.para(a.BreaksDown, 3),
+		f.para(win.BreaksDown, 3),
 		"",
-		"   " + fg(f.p.muted).Render("World: ") + fg(f.p.accent2).Bold(true).Render(a.World),
+		"   " + fg(f.p.muted).Render("World: ") + fg(f.p.accent2).Bold(true).Render(win.World),
 		"",
-		f.title("Say it like this"),
-		indentBlock(panel, 1),
 	}
+	if rest := others(fs); len(rest) > 0 {
+		parts = append(parts, f.title(moreTitle(len(rest))))
+		for _, o := range rest {
+			parts = append(parts, f.other(o.Candidate), "")
+		}
+	}
+	parts = append(parts, f.title("Say it like this"), f.panel(win))
 	return strings.Join(parts, "\n") + "\n"
+}
+
+// panel returns the lines to say in a panel with a blended border: the one-liner in bold, then
+// the spoken version under a muted label.
+func (f fancy) panel(c engine.Candidate) string {
+	const padding = 3
+	width := min(f.cols-2, panelMax)
+	inner := width - 2*padding - 2
+	body := fg(f.p.text).Bold(true).Width(inner).Render(c.OneLiner) + "\n\n" +
+		fg(f.p.muted).Render("or, with a moment longer") + "\n" +
+		fg(f.p.text).Width(inner).Render(c.Spoken)
+	return indentBlock(lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForegroundBlend(f.p.accent, f.p.accent2).
+		Padding(1, padding).
+		Width(width).
+		Render(body), 1)
+}
+
+// other returns a finalist that is not the winner: its world, its one-liner, its spoken version,
+// and where it breaks.
+func (f fancy) other(c engine.Candidate) string {
+	const indent = 3
+	width := f.cols - indent
+	breaks := lipgloss.JoinHorizontal(lipgloss.Top, fg(f.p.warn).Render("Breaks: "),
+		fg(f.p.muted).Width(width-len("Breaks: ")).Render(c.BreaksDown))
+	return indentBlock(strings.Join([]string{
+		fg(f.p.accent2).Bold(true).Width(width).Render(c.World),
+		fg(f.p.text).Bold(true).Width(width).Render(c.OneLiner),
+		fg(f.p.text).Width(width).Render(c.Spoken),
+		breaks,
+	}, "\n"), indent)
 }
 
 // title returns a small section title in bold muted text.
@@ -112,8 +141,8 @@ func (f fancy) mappings(ms []engine.Mapping) string {
 	return strings.Join(lines, "\n")
 }
 
-// work returns the skeleton, the candidates table, a card for each candidate, and the card of
-// the polished analogy when it was checked.
+// work returns the skeleton, every image, the drafts as a table and a card each, the rankings,
+// and a card for the check of each sharpened text.
 func (f fancy) work(res engine.Result) string {
 	s := res.Skeleton
 	parts := []string{
@@ -126,15 +155,24 @@ func (f fancy) work(res engine.Result) string {
 		f.field("Cost of inaction", s.CostOfInaction),
 		f.field("Decision", s.Decision),
 		f.field("Point", s.Point),
+		f.field("Belief", s.Belief),
+		f.field("Turn", s.Turn),
+		f.field("Stakes", s.Stakes),
+		f.field("Moves", moveText(s.Moves)),
 		"",
 		f.title("Cause and effect"),
 		f.chain(s.Chain),
 		"",
-		f.heading("Candidates"),
-		"",
+		f.heading("Images"),
 	}
-	order := ranked(res.Checked)
-	if len(order) == 0 {
+	if len(res.Scouted) == 0 {
+		parts = append(parts, "", "   "+fg(f.p.muted).Render(none))
+	}
+	for i, found := range res.Scouted {
+		parts = append(parts, "", f.title("Round "+strconv.Itoa(i+1)), f.images(found))
+	}
+	parts = append(parts, "", f.heading("Drafts"), "")
+	if order := passedFirst(res.Checked); len(order) == 0 {
 		parts = append(parts, "   "+fg(f.p.muted).Render(none))
 	} else {
 		parts = append(parts, indentBlock(f.table(order), 1))
@@ -142,24 +180,67 @@ func (f fancy) work(res engine.Result) string {
 			parts = append(parts, "", f.card(i+1, c))
 		}
 	}
-	if res.Recheck != nil {
-		parts = append(parts, "", f.heading("Polished analogy"), "", f.card(0, *res.Recheck))
+	if len(res.Judged) > 0 {
+		parts = append(parts, "", f.heading("Rankings"))
+		for i, j := range res.Judged {
+			parts = append(parts, "", f.title("Ranking "+strconv.Itoa(i+1)), f.ranking(j))
+		}
+	}
+	if checks := sharpened(res.Finalists); len(checks) > 0 {
+		parts = append(parts, "", f.heading("Sharpened"))
+		for _, c := range checks {
+			parts = append(parts, "", f.card(0, c))
+		}
 	}
 	return strings.Join(parts, "\n") + "\n"
 }
 
-// ranked returns the candidates with the kept ones first, each group by fit from high to low,
-// and ties in their original order.
-func ranked(checked []engine.Checked) []engine.Checked {
+// images returns one round's images as a numbered list, each with its world, move, and scene.
+// The kept ones have a check mark and a bright world, and the rest are muted.
+func (f fancy) images(found engine.Scouted) string {
+	numWidth := len(strconv.Itoa(len(found.Images))) + 1
+	lines := make([]string, len(found.Images))
+	for i, img := range found.Images {
+		mark, world, scene := " ", fg(f.p.muted), fg(f.p.muted)
+		if slices.Contains(found.Keep, i+1) {
+			mark = fg(f.p.good).Bold(true).Render("✓")
+			world, scene = fg(f.p.accent).Bold(true), fg(f.p.text)
+		}
+		num := fg(f.p.muted).Width(numWidth).Align(lipgloss.Right).Render(strconv.Itoa(i + 1))
+		text := world.Render(img.World) + fg(f.p.muted).Render(" · "+img.Move.Label()) + "  " +
+			scene.Render(img.Scene)
+		lines[i] = lipgloss.JoinHorizontal(lipgloss.Top, "   ", mark, num, "  ",
+			lipgloss.NewStyle().Width(f.cols-6-numWidth).Render(text))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// ranking returns one judge call's order, best first, with the letter it knew each draft by, and
+// its note.
+func (f fancy) ranking(j engine.Judged) string {
+	places := make([]string, len(j.Order))
+	for i, p := range j.Order {
+		places[i] = p.World + " (" + p.Label + ")"
+	}
+	out := f.chain(places)
+	if j.Note != "" {
+		out += "\n" + indentBlock(fg(f.p.muted).Width(f.cols-3).Render(j.Note), 3)
+	}
+	return out
+}
+
+// passedFirst returns the drafts with the ones that passed first, and each group in its
+// original order.
+func passedFirst(checked []engine.Checked) []engine.Checked {
 	out := slices.Clone(checked)
 	slices.SortStableFunc(out, func(a, b engine.Checked) int {
 		switch {
-		case a.Kept != b.Kept && a.Kept:
+		case a.Verdict.Passed() == b.Verdict.Passed():
+			return 0
+		case a.Verdict.Passed():
 			return -1
-		case a.Kept != b.Kept:
-			return 1
 		}
-		return b.Verdict.Fit - a.Verdict.Fit
+		return 1
 	})
 	return out
 }
@@ -220,62 +301,72 @@ func (f fancy) chain(steps []string) string {
 	return strings.Join(lines, "\n")
 }
 
-// table returns the candidates as a table with rounded borders: rank, world, round, status
-// pill, and fit meter. Dropped worlds are muted.
+// table returns the drafts as a table with rounded borders: number, world, move, round, and
+// status pill. The worlds of dropped drafts are muted.
 func (f fancy) table(order []engine.Checked) string {
 	rows := make([][]string, len(order))
 	for i, c := range order {
 		rows[i] = []string{
-			strconv.Itoa(i + 1), c.Candidate.World, roundText(c.Round),
-			f.p.pill(c.Kept), f.p.meter(c.Verdict.Fit),
+			strconv.Itoa(i + 1), c.Candidate.World, c.Candidate.Move.Label(),
+			strconv.Itoa(c.Round), f.p.pill(c.Verdict.Passed()),
 		}
 	}
-	return table.New().
-		Border(lipgloss.RoundedBorder()).
-		BorderStyle(fg(f.p.muted)).
-		Headers("#", "World", "Round", "Status", "Fit").
-		Rows(rows...).
-		StyleFunc(func(row, col int) lipgloss.Style {
-			s := lipgloss.NewStyle().Padding(0, 1)
-			switch {
-			case row == table.HeaderRow:
-				return s.Foreground(f.p.accent2).Bold(true)
-			case col == 0 || col == 2:
-				return s.Foreground(f.p.muted)
-			case col == 1 && !order[row].Kept:
-				return s.Foreground(f.p.muted)
-			case col == 1:
-				return s.Foreground(f.p.text).Bold(true)
-			}
-			return s
-		}).
-		Render()
+	build := func() *table.Table {
+		return table.New().
+			Border(lipgloss.RoundedBorder()).
+			BorderStyle(fg(f.p.muted)).
+			Headers("#", "World", "Move", "Round", "Status").
+			Rows(rows...).
+			StyleFunc(func(row, col int) lipgloss.Style {
+				s := lipgloss.NewStyle().Padding(0, 1)
+				switch {
+				case row == table.HeaderRow:
+					return s.Foreground(f.p.accent2).Bold(true)
+				case col == 1 && order[row].Verdict.Passed():
+					return s.Foreground(f.p.text).Bold(true)
+				case col < 4:
+					return s.Foreground(f.p.muted)
+				}
+				return s
+			})
+	}
+	out := build().Render()
+	if lipgloss.Width(out) > f.cols-1 {
+		out = build().Width(f.cols - 1).Wrap(true).Render()
+	}
+	return out
 }
 
-// card returns one candidate as a card with a thick left bar, green when kept and red when
-// dropped: a header with its rank, world, pill, fit meter, and round, then its spoken text and
-// its problems. A rank under 1 is left out.
-func (f fancy) card(rank int, c engine.Checked) string {
+// card returns one checked comparison as a card with a thick left bar, green when it passed and
+// red when it was dropped: a header with its number, world, pill, move, and round, then its
+// one-liner, its spoken version, what a listener would conclude, and its problems. A number
+// under 1 is left out.
+func (f fancy) card(number int, c engine.Checked) string {
+	passed := c.Verdict.Passed()
 	bar := f.p.bad
-	if c.Kept {
+	if passed {
 		bar = f.p.good
 	}
-	width := f.cols - 2
-	inner := width - 2
+	inner := f.cols - 4
 	head := ""
-	if rank > 0 {
-		head = fg(f.p.muted).Render("#"+strconv.Itoa(rank)) + "  "
+	if number > 0 {
+		head = fg(f.p.muted).Render("#"+strconv.Itoa(number)) + "  "
 	}
-	head += fg(f.p.text).Bold(true).Render(c.Candidate.World) + "  " + f.p.pill(c.Kept) + "  " +
-		f.p.meter(c.Verdict.Fit)
-	if c.Round > 0 {
-		head += "  " + fg(f.p.muted).Render("round "+strconv.Itoa(c.Round))
+	head += fg(f.p.text).Bold(true).Render(c.Candidate.World) + "  " + f.p.pill(passed) + "  " +
+		fg(f.p.muted).Render(c.Candidate.Move.Label()+" · round "+strconv.Itoa(c.Round))
+	body := []string{
+		lipgloss.NewStyle().Width(inner).Render(head),
+		"",
+		fg(f.p.text).Bold(true).Width(inner).Render(c.Candidate.OneLiner),
+		"",
+		fg(f.p.text).Italic(true).Width(inner).Render(c.Candidate.Spoken),
+		"",
 	}
-	body := []string{head, ""}
-	if c.Candidate.Spoken != "" {
-		body = append(body, fg(f.p.text).Italic(true).Width(inner).Render(c.Candidate.Spoken), "")
+	if c.Verdict.Conclusion != "" {
+		body = append(body, fg(f.p.muted).Width(inner).
+			Render("Listener concludes: "+c.Verdict.Conclusion))
 	}
-	body = append(body, f.problems(c.Verdict.Problems, inner))
+	body = append(body, f.problems(c.Verdict, inner))
 	return indentBlock(lipgloss.NewStyle().
 		Border(lipgloss.ThickBorder(), false, false, false, true).
 		BorderForeground(bar).
@@ -283,17 +374,20 @@ func (f fancy) card(rank int, c engine.Checked) string {
 		Render(strings.Join(body, "\n")), 1)
 }
 
-// problems returns a candidate's problems, each behind a warn marker with its text wrapped
-// beside it, or a muted line that says there are none.
-func (f fancy) problems(ps []string, width int) string {
-	if len(ps) == 0 {
+// problems returns the reasons a comparison failed on one line, then each problem behind a warn
+// marker with its text wrapped beside it, or a muted line that says there are none.
+func (f fancy) problems(v engine.Verdict, width int) string {
+	if len(v.Fails) == 0 && len(v.Problems) == 0 {
 		return fg(f.p.muted).Render("No problems found.")
 	}
+	var lines []string
+	if len(v.Fails) > 0 {
+		lines = append(lines, fg(f.p.warn).Bold(true).Width(width).Render(failText(v.Fails)))
+	}
 	marker := fg(f.p.warn).Bold(true).Render("▸ ")
-	lines := make([]string, len(ps))
-	for i, p := range ps {
+	for _, p := range v.Problems {
 		text := fg(f.p.text).Width(width - 2).Render(p)
-		lines[i] = lipgloss.JoinHorizontal(lipgloss.Top, marker, text)
+		lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Top, marker, text))
 	}
 	return strings.Join(lines, "\n")
 }

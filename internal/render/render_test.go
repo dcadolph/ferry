@@ -22,21 +22,52 @@ type testFailWriter struct{}
 // Write returns errTestWrite.
 func (testFailWriter) Write([]byte) (int, error) { return 0, errTestWrite }
 
-// testResult returns a filled result with one kept and one dropped candidate.
+// testCandidate returns a comparison from world whose lines name it, so a test can tell them
+// apart.
+func testCandidate(world string, move engine.Move) engine.Candidate {
+	return engine.Candidate{
+		World:      world,
+		Move:       move,
+		OneLiner:   "We keep feeding the " + world + ".",
+		Spoken:     "We keep feeding the " + world + ". It is not getting any less hungry.",
+		Mappings:   []engine.Mapping{{Analogy: "the feeding", Real: "the morning restart"}},
+		BreaksDown: "A sharp listener says the " + world + " can leave.",
+	}
+}
+
+// testPass returns the verdict of a comparison that passed.
+func testPass() engine.Verdict {
+	return engine.Verdict{Conclusion: "The restarts make it worse."}
+}
+
+// testDrop returns the verdict of a comparison that was dropped for two reasons.
+func testDrop() engine.Verdict {
+	return engine.Verdict{
+		Conclusion: "Somebody should have known better.",
+		Fails:      []engine.Fail{engine.FailTalksDown, engine.FailEasyOut},
+		Problems:   []string{"It scolds the listener.", "They would just shut the door."},
+	}
+}
+
+// testResult returns a filled result with three finalists, one dropped draft, a second round of
+// images, two rankings, and one sharpened text that did not pass.
 func testResult() engine.Result {
+	bear := testCandidate("bear", engine.MoveTrap)
+	tide := testCandidate("tide", engine.MoveDanger)
+	choir := testCandidate("choir", engine.MoveAbsurdity)
+	sharp := bear
+	sharp.OneLiner, sharp.Spoken = "We feed the bear.", "We feed the bear. It brought a friend."
+	badTide := tide
+	badTide.OneLiner, badTide.Spoken = "Silly tide.", "Silly tide. Anyone can see it."
 	return engine.Result{
-		Analogy: engine.Analogy{
-			World: "cars",
-			Spoken: "We keep topping off the oil every morning instead of fixing the leak. " +
-				"The engine still runs, but each quart costs us a little more, and one day " +
-				"the leak wins. Let's put the car on the lift this week.",
-			Mappings: []engine.Mapping{
-				{Analogy: "topping off the oil", Real: "restarting the service each morning"},
-				{Analogy: "the leak", Real: "the memory bug"},
-				{Analogy: "putting the car on the lift", Real: "a week to fix the bug"},
-			},
-			BreaksDown: "A leak drips at a steady rate, but our crashes come in bursts after " +
-				"big releases.",
+		Finalists: []engine.Finalist{
+			{Candidate: sharp, Verdict: testPass(), Sharpened: &engine.Checked{
+				Candidate: sharp, Verdict: testPass(), Round: 1,
+			}},
+			{Candidate: tide, Verdict: testPass(), Sharpened: &engine.Checked{
+				Candidate: badTide, Verdict: testDrop(), Round: 1,
+			}},
+			{Candidate: choir, Verdict: testPass()},
 		},
 		Skeleton: engine.Skeleton{
 			Players: []engine.Player{
@@ -48,65 +79,84 @@ func testResult() engine.Result {
 			CostOfInaction: "outages grow until a restart no longer helps",
 			Decision:       "spend a week on the fix now",
 			Point:          "the restarts cost more than the fix",
+			Belief:         "the restart is free",
+			Turn:           "the restart is what lets it grow",
+			Stakes:         "a night of orders, gone for good",
+			Moves:          []engine.Move{engine.MoveTrap, engine.MoveSmallAsk},
 			Chain: []string{
 				"A memory bug leaks memory.",
 				"The service crashes overnight.",
 				"Someone restarts it each morning.",
 			},
 		},
-		Checked: []engine.Checked{{
-			Candidate: engine.Candidate{
-				World:  "cars",
-				Spoken: "We keep topping off the oil instead of fixing the leak.",
+		Scouted: []engine.Scouted{{
+			Images: []engine.Image{
+				{World: "bear", Scene: "Campers feed a bear.", Move: engine.MoveTrap},
+				{World: "tide", Scene: "The water comes in quietly.", Move: engine.MoveDanger},
+				{World: "wasps", Scene: "A nest is painted over.", Move: engine.MoveUnmask},
 			},
-			Verdict: engine.Verdict{
-				SameShape:        true,
-				FamiliarWorld:    true,
-				PointsAtDecision: true,
-				Fit:              4,
-			},
-			Kept:  true,
-			Round: 1,
+			Keep: []int{1, 2},
 		}, {
-			Candidate: engine.Candidate{
-				World:  "kitchens",
-				Spoken: "We keep mopping the floor while the sink runs.",
+			Images: []engine.Image{
+				{World: "choir", Scene: "Nobody can sing.", Move: engine.MoveAbsurdity},
+				{World: "wolf", Scene: "It waits at the door.", Move: engine.MoveSmallAsk},
 			},
-			Verdict: engine.Verdict{
-				FamiliarWorld: true,
-				Fit:           2,
-				Problems: []string{
-					"A running sink is obvious, the bug is hidden.",
-					"Mopping is cheap, restarts are not.",
-				},
-			},
-			Kept:  false,
-			Round: 1,
+			Keep: []int{2, 1},
 		}},
-		Rounds: 1,
+		Checked: []engine.Checked{
+			{Candidate: bear, Verdict: testPass(), Round: 1},
+			{Candidate: testCandidate("wolf", engine.MoveSmallAsk), Verdict: testDrop(), Round: 2},
+			{Candidate: tide, Verdict: testPass(), Round: 1},
+			{Candidate: choir, Verdict: testPass(), Round: 2},
+		},
+		Judged: []engine.Judged{{
+			Order: []engine.Place{
+				{Label: "A", World: "bear"}, {Label: "B", World: "tide", Draft: 2},
+				{Label: "C", World: "choir", Draft: 3},
+			},
+			Note: "The bear bites back.",
+		}, {
+			Order: []engine.Place{
+				{Label: "F", World: "bear"}, {Label: "D", World: "choir", Draft: 3},
+				{Label: "E", World: "tide", Draft: 2},
+			},
+		}},
 	}
 }
 
-// testTextPlain is the text output for testResult without the work.
-const testTextPlain = `What stands for what:
-- topping off the oil -> restarting the service each morning
-- the leak -> the memory bug
-- putting the car on the lift -> a week to fix the bug
+// testTextWinner is the text output for the winner's parts of testResult.
+const testTextWinner = `What stands for what:
+- the feeding -> the morning restart
 
 Where it breaks:
-A leak drips at a steady rate, but our crashes come in bursts after big
-releases.
+A sharp listener says the bear can leave.
 
-World: cars
+World: bear
 
-Say it like this:
-We keep topping off the oil every morning instead of fixing the leak. The engine
-still runs, but each quart costs us a little more, and one day the leak wins.
-Let's put the car on the lift this week.
 `
 
-// testTextSkeleton is the skeleton part of the work section for testResult, through the
-// candidates header.
+// testTextSay is the end of the text output for testResult.
+const testTextSay = `Say it like this:
+We feed the bear.
+
+or, with a moment longer:
+We feed the bear. It brought a friend.
+`
+
+// testTextOther returns the text output for a finalist from world that is not the winner.
+func testTextOther(world string) string {
+	return "  " + world + "\n    We keep feeding the " + world + ".\n\n" +
+		"    We keep feeding the " + world + ". It is not getting any less hungry.\n\n" +
+		"    Breaks: A sharp listener says the " + world + " can leave.\n\n"
+}
+
+// testTextPlain returns the text output for testResult without the work.
+func testTextPlain() string {
+	return testTextWinner + "Two more:\n\n" + testTextOther("choir") + testTextOther("tide") +
+		testTextSay
+}
+
+// testTextSkeleton is the work output for testResult through the drafts heading.
 const testTextSkeleton = `Skeleton:
 
   Players
@@ -118,53 +168,93 @@ const testTextSkeleton = `Skeleton:
   Cost of inaction  outages grow until a restart no longer helps
   Decision          spend a week on the fix now
   Point             the restarts cost more than the fix
+  Belief            the restart is free
+  Turn              the restart is what lets it grow
+  Stakes            a night of orders, gone for good
+  Moves             trap, small ask
 
   Cause and effect
     1. A memory bug leaks memory.
     2. The service crashes overnight.
     3. Someone restarts it each morning.
 
-Candidates:
+Images, with * on the ones kept:
+
+  Round 1
+  * 1. bear (trap): Campers feed a bear.
+  * 2. tide (danger): The water comes in quietly.
+    3. wasps (unmask): A nest is painted over.
+
+  Round 2
+  * 1. choir (absurdity): Nobody can sing.
+  * 2. wolf (small ask): It waits at the door.
+
+Drafts:
 
 `
 
-// testRule returns the divider line for a candidate titled title, at a width of 80.
+// testRule returns the divider line for a comparison titled title, at a width of 80.
 func testRule(title string) string {
 	return "  ── " + title + " " + strings.Repeat("─", 80-6-utf8.RuneCountInString(title)) + "\n"
 }
 
-// testTextCandidates returns the candidates table and blocks of the work section for
-// testResult.
-func testTextCandidates() string {
-	return `  World     Round  Verdict  Fit
-  cars      1      kept     4/5
-  kitchens  1      dropped  2/5
-
-` + testRule("cars · round 1 · kept · fit 4/5") + `    We keep topping off the oil instead of fixing the leak.
-
-    Problems: none
-
-` + testRule("kitchens · round 1 · dropped · fit 2/5") + `    We keep mopping the floor while the sink runs.
-
-    Problems
-    - A running sink is obvious, the bug is hidden.
-    - Mopping is cheap, restarts are not.
+// Verdicts of testPass and testDrop as text.
+const (
+	testTextPass = "    Listener concludes: The restarts make it worse.\n    Problems: none\n"
+	testTextDrop = `    Listener concludes: Somebody should have known better.
+    Problems: talks down, easy out
+    - It scolds the listener.
+    - They would just shut the door.
 `
+)
+
+// testTextDraft returns the text output for one draft from world.
+func testTextDraft(world, title, verdict string) string {
+	return "\n" + testRule(world+" · "+title) + "    We keep feeding the " + world + ".\n\n" +
+		"    We keep feeding the " + world + ". It is not getting any less hungry.\n\n" + verdict
 }
 
-// testTextEmpty is the text output for a zero result with the work shown.
-const testTextEmpty = testTextEmptyWork + `
-What stands for what:
-(none)
+// testTextDrafts returns the text output for the drafts of testResult.
+func testTextDrafts() string {
+	return `  World  Round  Verdict
+  bear   1      passed
+  wolf   2      dropped
+  tide   1      passed
+  choir  2      passed
+` + testTextDraft("bear", "trap · round 1 · passed", testTextPass) +
+		testTextDraft("wolf", "small ask · round 2 · dropped", testTextDrop) +
+		testTextDraft("tide", "danger · round 1 · passed", testTextPass) +
+		testTextDraft("choir", "absurdity · round 2 · passed", testTextPass)
+}
 
-Where it breaks:
+// testTextRankings is the text output for the rankings of testResult.
+const testTextRankings = `
+Rankings:
 
+  Ranking 1
+    1. bear (A)
+    2. tide (B)
+    3. choir (C)
+    The bear bites back.
 
-World:
-
-Say it like this:
-
+  Ranking 2
+    1. bear (F)
+    2. choir (D)
+    3. tide (E)
 `
+
+// testTextSharpened returns the text output for the sharpened texts of testResult. The one that
+// did not pass is printed in full, since its finalist is the draft.
+func testTextSharpened() string {
+	return "\nSharpened:\n\n" + testRule("bear · trap · round 1 · passed") + testTextPass +
+		"\n" + testRule("tide · danger · round 1 · dropped") +
+		"    Silly tide.\n\n    Silly tide. Anyone can see it.\n\n" + testTextDrop
+}
+
+// testTextWork returns the work output for testResult.
+func testTextWork() string {
+	return testTextSkeleton + testTextDrafts() + testTextRankings + testTextSharpened()
+}
 
 // testTextEmptyWork is the work output for a zero result.
 const testTextEmptyWork = `Skeleton:
@@ -177,86 +267,46 @@ const testTextEmptyWork = `Skeleton:
   Cost of inaction
   Decision
   Point
+  Belief
+  Turn
+  Stakes
+  Moves
 
   Cause and effect
     (none)
 
-Candidates:
+Images, with * on the ones kept:
+
+  (none)
+
+Drafts:
 
   (none)
 `
 
-// testRecheck returns a check of a polished version of the analogy, kept or dropped.
-func testRecheck(kept bool) *engine.Checked {
-	c := &engine.Checked{
-		Candidate: engine.Candidate{
-			World:  "cars",
-			Spoken: "We top off the oil each morning. One day the leak wins, so we fix it now.",
-		},
-		Verdict: engine.Verdict{
-			SameShape: true, FamiliarWorld: true, PointsAtDecision: true, Fit: 4,
-		},
-		Kept:  kept,
-		Round: 1,
-	}
-	if !kept {
-		c.Verdict.SameShape, c.Verdict.Fit = false, 2
-		c.Verdict.Problems = []string{"The polish dropped the growing cost."}
-	}
-	return c
-}
-
-// testTextRecheckKept returns the work output for a polished analogy that passed its check.
-func testTextRecheckKept() string {
-	return "\nPolished analogy:\n\n" + testRule("cars · round 1 · kept · fit 4/5") +
-		"    Problems: none\n"
-}
-
-// testTextRecheckDropped returns the work output for a polished analogy that failed its check.
-// It shows the polished text, since the analogy in the result is then the draft.
-func testTextRecheckDropped() string {
-	return "\nPolished analogy:\n\n" + testRule("cars · round 1 · dropped · fit 2/5") +
-		"    We top off the oil each morning. One day the leak wins, so we fix it now.\n\n" +
-		"    Problems\n    - The polish dropped the growing cost.\n"
-}
-
-// TestText checks the full text output with and without the work section.
+// TestText checks the full text output with and without the work section. The other finalists
+// print worst first, and the winner's lines are always last.
 func TestText(t *testing.T) {
 	t.Parallel()
-	roundless := testResult()
-	roundless.Checked = roundless.Checked[:1]
-	roundless.Checked[0].Round = 0
-	rechecked := testResult()
-	rechecked.Recheck = testRecheck(true)
-	noted := testResult()
-	noted.Note = "kept as is: spoken has 4 sentences, and it needs two or three"
+	two, one, noted := testResult(), testResult(), testResult()
+	two.Finalists = two.Finalists[:2]
+	one.Finalists = one.Finalists[:1]
+	noted.Notes = []string{"only 2 drafts passed the check"}
+	noted.Finalists[0].Note = "kept as is"
 	tests := []struct {
 		In         engine.Result
 		WantResult string
 		ShowWork   bool
-	}{{ // Test 0: The default output has the four required parts and nothing else.
-		In: testResult(), ShowWork: false, WantResult: testTextPlain,
-	}, { // Test 1: Show work puts the skeleton and every candidate before the analogy.
-		In: testResult(), ShowWork: true,
-		WantResult: testTextSkeleton + testTextCandidates() + "\n" + testTextPlain,
-	}, { // Test 2: Empty lists print a placeholder instead of nothing.
-		In: engine.Result{}, ShowWork: true, WantResult: testTextEmpty,
-	}, { // Test 3: A candidate with no round number leaves the round out of the table and rule.
-		In: roundless, ShowWork: true,
-		WantResult: testTextSkeleton +
-			"  World  Verdict  Fit\n  cars   kept     4/5\n\n" +
-			testRule("cars · kept · fit 4/5") +
-			"    We keep topping off the oil instead of fixing the leak.\n\n" +
-			"    Problems: none\n\n" + testTextPlain,
-	}, { // Test 4: Show work adds the check of the polished analogy after the candidates.
-		In: rechecked, ShowWork: true,
-		WantResult: testTextSkeleton + testTextCandidates() + testTextRecheckKept() + "\n" +
-			testTextPlain,
-	}, { // Test 5: Without show work the check of the polished analogy stays out.
-		In: rechecked, ShowWork: false, WantResult: testTextPlain,
-	}, { // Test 6: The note is not part of the text, since the command prints it on stderr.
-		In: noted, ShowWork: true,
-		WantResult: testTextSkeleton + testTextCandidates() + "\n" + testTextPlain,
+	}{{ // Test 0: The default output.
+		In: testResult(), WantResult: testTextPlain(),
+	}, { // Test 1: Show work puts the work first.
+		In: testResult(), ShowWork: true, WantResult: testTextWork() + "\n" + testTextPlain(),
+	}, { // Test 2: Two finalists.
+		In: two, WantResult: testTextWinner + "One more:\n\n" + testTextOther("tide") + testTextSay,
+	}, { // Test 3: One finalist has no section for others.
+		In: one, WantResult: testTextWinner + testTextSay,
+	}, { // Test 4: Notes are not part of the text, since the command prints them on stderr.
+		In: noted, WantResult: testTextPlain(),
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
@@ -272,28 +322,20 @@ func TestText(t *testing.T) {
 	}
 }
 
-// TestWork checks the work section on its own, as printed when no analogy held up.
+// TestWork checks the work section on its own, as printed when nothing passed.
 func TestWork(t *testing.T) {
 	t.Parallel()
 	noWinner := testResult()
-	noWinner.Analogy = engine.Analogy{}
-	polishKept := testResult()
-	polishKept.Recheck = testRecheck(true)
-	polishDropped := testResult()
-	polishDropped.Recheck = testRecheck(false)
+	noWinner.Finalists, noWinner.Judged = nil, nil
 	tests := []struct {
 		In         engine.Result
 		WantResult string
-	}{{ // Test 0: The work prints without a leading blank line or the analogy.
-		In: noWinner, WantResult: testTextSkeleton + testTextCandidates(),
+	}{{ // Test 0: With no finalists the work ends after the drafts.
+		In: noWinner, WantResult: testTextSkeleton + testTextDrafts(),
 	}, { // Test 1: An empty result prints placeholders.
 		In: engine.Result{}, WantResult: testTextEmptyWork,
-	}, { // Test 2: A polished analogy that passed its check is listed with its fit.
-		In:         polishKept,
-		WantResult: testTextSkeleton + testTextCandidates() + testTextRecheckKept(),
-	}, { // Test 3: A polished analogy that failed its check is printed with its problems.
-		In:         polishDropped,
-		WantResult: testTextSkeleton + testTextCandidates() + testTextRecheckDropped(),
+	}, { // Test 2: A full run adds the rankings and the sharpened texts.
+		In: testResult(), WantResult: testTextWork(),
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {

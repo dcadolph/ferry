@@ -22,31 +22,39 @@ func testStrip(s string) string {
 	return testANSI.ReplaceAllString(s, "")
 }
 
-// TestFancyText checks that the styled output has its panel, tables, pills, meters, and cards,
-// lists the kept candidate first, keeps every line inside the width, and ends on the spoken
-// panel.
+// TestFancyText checks that the styled output has its panel, tables, pills, and cards, lists the
+// drafts that passed first, keeps every line inside the width, puts the second best finalist
+// closest to the panel, and ends on the panel with the lines to say.
 func TestFancyText(t *testing.T) {
 	t.Parallel()
 	res := testResult()
-	res.Recheck = testRecheck(false)
+	long := strings.Repeat("a very long world name ", 5)
+	res.Checked[1].Candidate.World = strings.TrimSpace(long)
 	tests := []struct {
 		WantParts []string
 		Cols      int
 		Dark      bool
 		ShowWork  bool
-	}{{ // Test 0: Without the work, only the analogy and its parts.
+	}{{ // Test 0: Without the work, only the finalists.
 		Cols: 80, Dark: true,
-		WantParts: []string{"╭", "Say it like this", "topping off the oil", " → ", "Where it breaks", "World: cars"},
-	}, { // Test 1: With the work, the skeleton, the candidates, and the polished check.
+		WantParts: []string{
+			"╭", "Say it like this", "the feeding", " → ", "Where it breaks", "World: bear",
+			"Two more", "Breaks: A sharp listener says the tide can leave.",
+			"or, with a moment longer",
+		},
+	}, { // Test 1: With the work, every section.
 		Cols: 100, Dark: true, ShowWork: true,
 		WantParts: []string{
-			"Skeleton", "│ Player", "the ops team", "Cost of inaction", "Cause and effect",
-			"Candidates", "│ # │", " KEPT ", " DROPPED ", "●●●●○ 4/5", "●●○○○ 2/5",
-			"▸ Mopping is cheap, restarts are not.", "No problems found.", "Polished analogy",
+			"Skeleton", "│ Player", "the ops team", "Cost of inaction", "Belief", "Turn", "Stakes",
+			"trap, small ask", "Cause and effect", "Images", "Round 2", "✓ 1  bear · trap",
+			"  3  wasps · unmask", "Drafts", "│ #", " PASSED ", " DROPPED ", "talks down, easy out",
+			"▸ It scolds the listener.", "No problems found.", "Listener concludes:", "Rankings",
+			"1 bear (F)", "The bear bites back.", "Sharpened", "Silly tide.",
 		},
 	}, { // Test 2: A light background renders the same layout.
-		Cols: 60, Dark: false, ShowWork: true,
-		WantParts: []string{"╭", " KEPT ", "▸ "},
+		Cols: 60, ShowWork: true, WantParts: []string{"╭", " PASSED ", "▸ "},
+	}, { // Test 3: The narrowest width still fits.
+		Cols: minWidth, Dark: true, ShowWork: true, WantParts: []string{"╭", "Say it like this"},
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
@@ -63,65 +71,69 @@ func TestFancyText(t *testing.T) {
 					t.Errorf("line %d is %d wide, over %d: %q", i, w, test.Cols, testStrip(line))
 				}
 			}
-			if test.ShowWork && strings.Index(got, "#1  cars") > strings.Index(got, "#2  kitchens") {
-				t.Errorf("kept candidate is not first:\n%s", got)
+			if test.ShowWork && strings.Index(got, "#3  choir") > strings.Index(got, "#4  a very") {
+				t.Errorf("a dropped draft comes before one that passed:\n%s", got)
 			}
-			say := strings.Index(got, "Say it like this")
-			for _, before := range []string{"World: cars", "Where it breaks", "Polished analogy"} {
-				if i := strings.LastIndex(got, before); i > say {
-					t.Errorf("%q comes after the spoken panel:\n%s", before, got)
+			more, say := strings.Index(got, "Two more"), strings.Index(got, "Say it like this")
+			if more < 0 || say < more {
+				t.Fatalf("the other finalists do not come before the panel:\n%s", got)
+			}
+			rest := got[more:say]
+			if third, second := strings.Index(rest, "choir"), strings.Index(rest, "tide"); third < 0 || second < third {
+				t.Errorf("second best is not closest to the panel:\n%s", rest)
+			}
+			end := got[say:]
+			for _, line := range []string{"We feed the bear.", "or, with a moment longer", "It brought"} {
+				i := strings.Index(end, line)
+				if i < 0 {
+					t.Fatalf("the panel lacks %q in order:\n%s", line, got[say:])
 				}
+				end = end[i:]
 			}
 			lines := strings.Split(strings.TrimRight(got, "\n"), "\n")
 			if last := lines[len(lines)-1]; !strings.HasPrefix(last, " ╰") {
-				t.Errorf("output ends on %q, not the spoken panel:\n%s", last, got)
+				t.Errorf("output ends on %q, not the panel:\n%s", last, got)
+			}
+			if n := strings.Count(got[say:], "╰"); n != 1 {
+				t.Errorf("%d boxes close after the last title, want 1:\n%s", n, got[say:])
 			}
 		})
 	}
 }
 
-// TestRanked checks that kept candidates come first, then the rest by fit from high to low.
-func TestRanked(t *testing.T) {
+// TestFancyWorkEmpty checks that an empty result prints placeholders and no empty sections.
+func TestFancyWorkEmpty(t *testing.T) {
 	t.Parallel()
-	c := func(world string, kept bool, fit int) engine.Checked {
-		return engine.Checked{Candidate: engine.Candidate{World: world}, Kept: kept, Verdict: engine.Verdict{Fit: fit}}
+	got := testStrip(newFancy(80, true).work(engine.Result{}))
+	if diff := cmp.Diff(4, strings.Count(got, none)); diff != "" {
+		t.Errorf("placeholder count mismatch (-want +got):\n%s\n%s", diff, got)
 	}
-	in := []engine.Checked{c("a", false, 2), c("b", true, 4), c("c", false, 3), c("d", false, 3), c("e", true, 5)}
+	for _, unwanted := range []string{"Rankings", "Sharpened"} {
+		if strings.Contains(got, unwanted) {
+			t.Errorf("output has an empty %q section:\n%s", unwanted, got)
+		}
+	}
+}
+
+// TestPassedFirst checks that drafts that passed come first, each group in its own order, and
+// that the input is left alone.
+func TestPassedFirst(t *testing.T) {
+	t.Parallel()
+	c := func(world string, v engine.Verdict) engine.Checked {
+		return engine.Checked{Candidate: engine.Candidate{World: world}, Verdict: v}
+	}
+	in := []engine.Checked{
+		c("a", testDrop()), c("b", testPass()), c("c", engine.Verdict{}), c("d", testPass()),
+	}
 	var got []string
-	for _, r := range ranked(in) {
+	for _, r := range passedFirst(in) {
 		got = append(got, r.Candidate.World)
 	}
-	if diff := cmp.Diff([]string{"e", "b", "c", "d", "a"}, got); diff != "" {
+	if diff := cmp.Diff([]string{"b", "d", "a", "c"}, got); diff != "" {
 		t.Errorf("mismatch (-want +got):\n%s", diff)
 	}
 	if diff := cmp.Diff("a", in[0].Candidate.World); diff != "" {
 		t.Errorf("input was reordered (-want +got):\n%s", diff)
-	}
-}
-
-// TestMeter checks the dots and the number of a fit meter.
-func TestMeter(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		WantResult string
-		In         int
-	}{{ // Test 0: No score is a dash.
-		In: 0, WantResult: "-",
-	}, { // Test 1: A middling score.
-		In: 3, WantResult: "●●●○○ 3/5",
-	}, { // Test 2: A full score.
-		In: 5, WantResult: "●●●●● 5/5",
-	}, { // Test 3: A score past the top is capped.
-		In: 9, WantResult: "●●●●● 5/5",
-	}}
-	for testNum, test := range tests {
-		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
-			t.Parallel()
-			got := testStrip(newPalette(true).meter(test.In))
-			if diff := cmp.Diff(test.WantResult, got); diff != "" {
-				t.Errorf("mismatch (-want +got):\n%s", diff)
-			}
-		})
 	}
 }
 

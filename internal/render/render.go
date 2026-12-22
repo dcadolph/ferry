@@ -15,9 +15,9 @@ import (
 
 // Names of the templates in text.tmpl.
 const (
-	// analogyPart prints the winning analogy.
-	analogyPart = "analogy"
-	// workPart prints the skeleton and every candidate with its verdict.
+	// finalistsPart prints the winner's parts, the other finalists, and the lines to say.
+	finalistsPart = "finalists"
+	// workPart prints everything the run did on the way to the finalists.
 	workPart = "work"
 )
 
@@ -30,76 +30,81 @@ var textSource string
 func textTemplate(cols int) (*template.Template, error) {
 	l := layout{cols: Width(cols)}
 	return template.New("text").Funcs(template.FuncMap{
-		"wrap":     func(s string) string { return wrap(s, l.cols) },
-		"field":    l.field,
-		"players":  l.players,
-		"steps":    l.steps,
-		"table":    l.table,
-		"rule":     l.rule,
-		"spoken":   l.spoken,
-		"problems": l.problems,
+		"wrap":      func(s string) string { return wrap(s, l.cols) },
+		"hang":      func(prefix, s string) string { return Hang(prefix, s, l.cols) },
+		"winner":    winner,
+		"others":    others,
+		"more":      moreTitle,
+		"other":     l.other,
+		"field":     l.field,
+		"moves":     moveText,
+		"players":   l.players,
+		"steps":     l.steps,
+		"images":    l.images,
+		"table":     l.table,
+		"rule":      l.rule,
+		"draft":     l.draft,
+		"verdict":   l.verdict,
+		"rankings":  l.rankings,
+		"sharpened": sharpened,
 	}).Parse(textSource)
 }
 
 // Text writes res to w: with showWork first the work that Work prints and a blank line, then
-// what stands for what, where it breaks, its world, and last the spoken analogy, so the output
-// always ends on the text to say. When st is on, the output is the styled layout with panels,
-// tables, and colors for a dark background unless st is set for a light one. Otherwise it is
-// plain text. Either way it fits the width that Width makes of cols. Nothing is written when a
-// template fails.
+// what stands for what in the winner, where it breaks, and its world, then the other finalists
+// with the second best last, and at the end the winner's lines, so the output always ends on
+// the text to say. When st is on, the output is the styled layout with panels, tables, and
+// colors for a dark background unless st is set for a light one. Otherwise it is plain text.
+// Either way it fits the width that Width makes of cols. Nothing is written when a template
+// fails.
 func Text(w io.Writer, res engine.Result, showWork bool, st Style, cols int) error {
 	if st.On() {
 		return fancyOut(w, newFancy(cols, !st.light).textOut(res, showWork))
 	}
-	t, err := textTemplate(cols)
-	if err != nil {
-		return fmt.Errorf("%w: %w", ErrRender, err)
-	}
-	var buf bytes.Buffer
+	parts := []string{finalistsPart}
 	if showWork {
-		if err := t.ExecuteTemplate(&buf, workPart, res); err != nil {
-			return fmt.Errorf("%w: %w", ErrRender, err)
-		}
-		buf.WriteByte('\n')
+		parts = []string{workPart, finalistsPart}
 	}
-	if err := t.ExecuteTemplate(&buf, analogyPart, res); err != nil {
-		return fmt.Errorf("%w: %w", ErrRender, err)
-	}
-	return flush(w, &buf)
+	return plainOut(w, res, cols, parts...)
 }
 
-// Work writes the work behind res to w: the skeleton, every candidate with its world, round,
-// verdict, fit, spoken text, and problems, and the check of the polished analogy when the run
-// got that far. A polished text that did not pass is printed there, since the analogy in the
-// result is then the checked draft. Work suits a run where no analogy held up, since it leaves
-// out the missing winner. It is styled or plain as Text describes, and fits the width that
-// Width makes of cols. Nothing is written when the template fails.
+// Work writes the work behind res to w: the skeleton, every image with the kept ones marked,
+// every draft with its verdict, the rankings, and the check of each sharpened text. A sharpened
+// text that did not pass is printed there, since its finalist is then the draft. Work suits a
+// run where nothing passed, since it leaves out the missing finalists. It is styled or plain as
+// Text describes, and fits the width that Width makes of cols. Nothing is written when the
+// template fails.
 func Work(w io.Writer, res engine.Result, st Style, cols int) error {
 	if st.On() {
 		return fancyOut(w, newFancy(cols, !st.light).work(res))
 	}
+	return plainOut(w, res, cols, workPart)
+}
+
+// plainOut writes the named templates to w in order, with a blank line between them.
+func plainOut(w io.Writer, res engine.Result, cols int, parts ...string) error {
 	t, err := textTemplate(cols)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrRender, err)
 	}
 	var buf bytes.Buffer
-	if err := t.ExecuteTemplate(&buf, workPart, res); err != nil {
-		return fmt.Errorf("%w: %w", ErrRender, err)
+	for i, part := range parts {
+		if i > 0 {
+			buf.WriteByte('\n')
+		}
+		if err := t.ExecuteTemplate(&buf, part, res); err != nil {
+			return fmt.Errorf("%w: %w", ErrRender, err)
+		}
 	}
-	return flush(w, &buf)
-}
-
-// fancyOut writes styled output to w through ColorWriter.
-func fancyOut(w io.Writer, s string) error {
-	if _, err := io.WriteString(ColorWriter(w), s); err != nil {
+	if _, err := w.Write(buf.Bytes()); err != nil {
 		return fmt.Errorf("%w: %w", ErrWrite, err)
 	}
 	return nil
 }
 
-// flush writes the rendered text in buf to w.
-func flush(w io.Writer, buf *bytes.Buffer) error {
-	if _, err := w.Write(buf.Bytes()); err != nil {
+// fancyOut writes styled output to w through ColorWriter.
+func fancyOut(w io.Writer, s string) error {
+	if _, err := io.WriteString(ColorWriter(w), s); err != nil {
 		return fmt.Errorf("%w: %w", ErrWrite, err)
 	}
 	return nil

@@ -138,26 +138,56 @@ func TestLayoutSteps(t *testing.T) {
 	}
 }
 
-// TestLayoutProblems checks that long problems wrap under their own text.
-func TestLayoutProblems(t *testing.T) {
+// TestLayoutVerdict checks that long problems wrap under their own text, and what prints when a
+// verdict lacks a part.
+func TestLayoutVerdict(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		WantResult string
-		In         []string
-	}{{ // Test 0: No problems says so on one line.
-		In: nil, WantResult: "    Problems: none",
+		In         engine.Verdict
+	}{{ // Test 0: Nothing at all still says there are no problems.
+		WantResult: "    Problems: none",
 	}, { // Test 1: A long problem wraps with a hanging indent.
-		In: []string{"short", "a long problem that runs past the width of the column"},
-		WantResult: "    Problems\n    - short\n" +
+		In: engine.Verdict{
+			Fails:    []engine.Fail{engine.FailBorrowed},
+			Problems: []string{"short", "a long problem that runs past the width of the column"},
+		},
+		WantResult: "    Problems: borrowed\n    - short\n" +
 			"    - a long problem that runs past the\n      width of the column",
+	}, { // Test 2: A gate call that failed has a problem and no reasons.
+		In:         engine.Verdict{Problems: []string{"no verdict: rate limited"}},
+		WantResult: "    Problems\n    - no verdict: rate limited",
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
 			t.Parallel()
 			l := layout{cols: 42}
-			if diff := cmp.Diff(test.WantResult, l.problems(test.In)); diff != "" {
+			if diff := cmp.Diff(test.WantResult, l.verdict(test.In)); diff != "" {
 				t.Errorf("mismatch (-want +got):\n%s", diff)
 			}
 		})
+	}
+}
+
+// TestLayoutImages checks that numbers line up once a round has ten images.
+func TestLayoutImages(t *testing.T) {
+	t.Parallel()
+	found := engine.Scouted{Images: make([]engine.Image, 10), Keep: []int{10}}
+	for i := range found.Images {
+		found.Images[i] = engine.Image{World: "w", Scene: "s", Move: engine.MoveBind}
+	}
+	got := strings.Split(layout{cols: 80}.images([]engine.Scouted{found}), "\n")
+	want := []string{"  Round 1", "     1. w (bind): s", "  * 10. w (bind): s"}
+	if diff := cmp.Diff(want, []string{got[0], got[1], got[10]}); diff != "" {
+		t.Errorf("mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// TestMoreTitle checks the heading for each count of other finalists.
+func TestMoreTitle(t *testing.T) {
+	t.Parallel()
+	want := []string{"One more", "Two more", "3 more"}
+	if diff := cmp.Diff(want, []string{moreTitle(1), moreTitle(2), moreTitle(3)}); diff != "" {
+		t.Errorf("mismatch (-want +got):\n%s", diff)
 	}
 }

@@ -4,15 +4,11 @@ import (
 	"image/color"
 	"io"
 	"os"
-	"strconv"
 	"strings"
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
 )
-
-// meterDots is the number of dots in a fit meter, one per point of fit.
-const meterDots = 5
 
 // palette holds ferry's colors, picked for a dark or a light background.
 type palette struct {
@@ -24,22 +20,20 @@ type palette struct {
 	text color.Color
 	// muted colors labels, borders, and secondary text.
 	muted color.Color
-	// keptBG is the fill of a kept pill.
-	keptBG color.Color
-	// keptFG is the text of a kept pill.
-	keptFG color.Color
+	// passBG is the fill of a passed pill.
+	passBG color.Color
+	// passFG is the text of a passed pill.
+	passFG color.Color
 	// dropBG is the fill of a dropped pill.
 	dropBG color.Color
 	// dropFG is the text of a dropped pill.
 	dropFG color.Color
-	// good colors a high fit, a kept mark, and the bar of a kept card.
+	// good colors a passed or kept mark and the bar of a passed card.
 	good color.Color
-	// warn colors a middling fit, problem markers, and the breakdown label.
+	// warn colors problem markers and the breakdown label.
 	warn color.Color
-	// bad colors a low fit, a dropped or failed mark, and the bar of a dropped card.
+	// bad colors a dropped or failed mark and the bar of a dropped card.
 	bad color.Color
-	// empty colors the unfilled dots of a fit meter.
-	empty color.Color
 }
 
 // newPalette returns the palette for a dark background when dark is true, and for a light one
@@ -54,14 +48,13 @@ func newPalette(dark bool) palette {
 		accent2: pick("#0E7490", "#22D3EE"),
 		text:    pick("#1F2937", "#E5E7EB"),
 		muted:   pick("#6B7280", "#9CA3AF"),
-		keptBG:  pick("#15803D", "#22C55E"),
-		keptFG:  pick("#FFFFFF", "#052E16"),
+		passBG:  pick("#15803D", "#22C55E"),
+		passFG:  pick("#FFFFFF", "#052E16"),
 		dropBG:  pick("#B91C1C", "#F87171"),
 		dropFG:  pick("#FFFFFF", "#450A0A"),
 		good:    pick("#15803D", "#22C55E"),
 		warn:    pick("#B45309", "#FBBF24"),
 		bad:     pick("#B91C1C", "#F87171"),
-		empty:   pick("#D1D5DB", "#4B5563"),
 	}
 }
 
@@ -70,35 +63,13 @@ func fg(c color.Color) lipgloss.Style {
 	return lipgloss.NewStyle().Foreground(c)
 }
 
-// pill returns KEPT or DROPPED as bold text on a filled background.
-func (p palette) pill(kept bool) string {
-	if kept {
-		return lipgloss.NewStyle().Bold(true).Padding(0, 1).
-			Background(p.keptBG).Foreground(p.keptFG).Render("KEPT")
+// pill returns PASSED or DROPPED as bold text on a filled background.
+func (p palette) pill(passed bool) string {
+	st := lipgloss.NewStyle().Bold(true).Padding(0, 1)
+	if passed {
+		return st.Background(p.passBG).Foreground(p.passFG).Render("PASSED")
 	}
-	return lipgloss.NewStyle().Bold(true).Padding(0, 1).
-		Background(p.dropBG).Foreground(p.dropFG).Render("DROPPED")
-}
-
-// meter returns a fit score as five dots, filled up to the score in a color that rates it,
-// followed by the score as a number so it never rests on color alone.
-func (p palette) meter(n int) string {
-	if n < 1 {
-		return fg(p.muted).Render("-")
-	}
-	n = min(n, meterDots)
-	c := p.bad
-	switch {
-	case n >= 4:
-		c = p.good
-	case n == 3:
-		c = p.warn
-	}
-	dots := fg(c).Render(strings.Repeat("●", n))
-	if n < meterDots {
-		dots += fg(p.empty).Render(strings.Repeat("○", meterDots-n))
-	}
-	return dots + " " + fg(p.text).Render(strconv.Itoa(n)+"/5")
+	return st.Background(p.dropBG).Foreground(p.dropFG).Render("DROPPED")
 }
 
 // Style colors text in ferry's palette when color is on and returns it unchanged when it is off.
@@ -155,37 +126,22 @@ func (s Style) Heading(text string) string { return s.wrap(fg(s.p.accent2).Bold(
 // Accent returns text in the accent color.
 func (s Style) Accent(text string) string { return s.wrap(fg(s.p.accent), text) }
 
-// Good returns text in the color of a kept candidate.
+// Good returns text in the color of a draft that passed.
 func (s Style) Good(text string) string { return s.wrap(fg(s.p.good), text) }
 
 // Warn returns text in the warning color.
 func (s Style) Warn(text string) string { return s.wrap(fg(s.p.warn), text) }
 
-// Bad returns text in the color of a dropped candidate or a failure.
+// Bad returns text in the color of a dropped draft or a failure.
 func (s Style) Bad(text string) string { return s.wrap(fg(s.p.bad), text) }
 
-// Pill returns the KEPT or DROPPED pill of the result's candidates table, or "kept" or
+// Pill returns the PASSED or DROPPED pill of the result's drafts table, or "passed" or
 // "dropped" when color is off.
-func (s Style) Pill(kept bool) string {
-	switch {
-	case s.on:
-		return s.p.pill(kept)
-	case kept:
-		return "kept"
+func (s Style) Pill(passed bool) string {
+	if s.on {
+		return s.p.pill(passed)
 	}
-	return "dropped"
-}
-
-// Meter returns the fit meter of the result's candidates table, or the score as "3/5" when
-// color is off. A score under 1 gives an empty string.
-func (s Style) Meter(n int) string {
-	switch {
-	case n < 1:
-		return ""
-	case s.on:
-		return s.p.meter(n)
-	}
-	return strconv.Itoa(n) + "/5"
+	return verdictWord(passed)
 }
 
 // wrap renders each non-empty line of text with st, so a style never bleeds into the next line

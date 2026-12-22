@@ -59,28 +59,20 @@ func TestStyle(t *testing.T) {
 	}
 }
 
-// TestStylePillMeter checks the pill and the fit meter with color on and off.
-func TestStylePillMeter(t *testing.T) {
+// TestStylePill checks the pill with color on and off.
+func TestStylePill(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		Got        string
 		WantResult string
-	}{{ // Test 0: Kept pill, plain.
-		Got: NewStyle(false).Pill(true), WantResult: "kept",
-	}, { // Test 1: Dropped pill, plain.
+	}{{ // Test 0: Passed, plain.
+		Got: NewStyle(false).Pill(true), WantResult: "passed",
+	}, { // Test 1: Dropped, plain.
 		Got: NewStyle(false).Pill(false), WantResult: "dropped",
-	}, { // Test 2: Kept pill, styled, padded on both sides.
-		Got: testStrip(NewStyle(true).Pill(true)), WantResult: " KEPT ",
-	}, { // Test 3: Dropped pill, styled.
+	}, { // Test 2: Passed, styled, padded on both sides.
+		Got: testStrip(NewStyle(true).Pill(true)), WantResult: " PASSED ",
+	}, { // Test 3: Dropped, styled.
 		Got: testStrip(NewStyle(true).Pill(false)), WantResult: " DROPPED ",
-	}, { // Test 4: Meter, plain.
-		Got: NewStyle(false).Meter(4), WantResult: "4/5",
-	}, { // Test 5: Meter, styled.
-		Got: testStrip(NewStyle(true).Meter(4)), WantResult: "●●●●○ 4/5",
-	}, { // Test 6: No score, plain.
-		Got: NewStyle(false).Meter(0), WantResult: "",
-	}, { // Test 7: No score, styled.
-		Got: NewStyle(true).Meter(0), WantResult: "",
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {

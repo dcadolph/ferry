@@ -1,15 +1,23 @@
-{{define "analogy" -}}
+{{define "finalists" -}}
+{{$w := winner .Finalists -}}
 What stands for what:
-{{range .Analogy.Mappings}}- {{.Analogy}} -> {{.Real}}
+{{range $w.Candidate.Mappings}}{{hang "- " (printf "%s -> %s" .Analogy .Real)}}
 {{else}}(none)
 {{end}}
 Where it breaks:
-{{wrap .Analogy.BreaksDown}}
+{{wrap $w.Candidate.BreaksDown}}
 
-{{wrap (printf "World: %s" .Analogy.World)}}
-
+{{wrap (printf "World: %s" $w.Candidate.World)}}
+{{with others .Finalists}}
+{{more (len .)}}:
+{{range .}}
+{{other .Candidate}}
+{{end}}{{end}}
 Say it like this:
-{{wrap .Analogy.Spoken}}
+{{wrap $w.Candidate.OneLiner}}
+
+or, with a moment longer:
+{{wrap $w.Candidate.Spoken}}
 {{end}}
 
 {{define "work" -}}
@@ -24,34 +32,44 @@ Skeleton:
 {{field "Cost of inaction" $s.CostOfInaction}}
 {{field "Decision" $s.Decision}}
 {{field "Point" $s.Point}}
+{{field "Belief" $s.Belief}}
+{{field "Turn" $s.Turn}}
+{{field "Stakes" $s.Stakes}}
+{{field "Moves" (moves $s.Moves)}}
 
   Cause and effect
 {{steps $s.Chain}}
 
-Candidates:
+Images, with * on the ones kept:
+
+{{if .Scouted}}{{images .Scouted}}{{else}}  (none){{end}}
+
+Drafts:
 
 {{if .Checked -}}
 {{table .Checked}}
 {{range .Checked}}
-{{template "checked" .}}
-{{- end}}
+{{rule .}}
+{{draft .Candidate}}
+
+{{verdict .Verdict}}
+{{end}}
 {{- else -}}
 {{"  (none)"}}
 {{end -}}
-{{with .Recheck}}
-Polished analogy:
+{{if .Judged}}
+Rankings:
 
+{{rankings .Judged}}
+{{end -}}
+{{with sharpened .Finalists}}
+Sharpened:
+{{range .}}
 {{rule .}}
-{{if not .Kept}}{{spoken .Candidate.Spoken}}
+{{if not .Verdict.Passed}}{{draft .Candidate}}
 
 {{end -}}
-{{problems .Verdict.Problems}}
+{{verdict .Verdict}}
 {{end -}}
-{{end}}
-
-{{define "checked" -}}
-{{rule .}}
-{{spoken .Candidate.Spoken}}
-
-{{problems .Verdict.Problems}}
+{{end -}}
 {{end}}
