@@ -57,7 +57,7 @@ func TestDecide(t *testing.T) {
 		{Ballots: testBallots(8, "CFB", "FAD"), Want: []string{keep, mix}}, // Test 2: Only C makes it.
 		{Ballots: testBallots(7, "CBF", "BCF"), Want: []string{keep, all}}, // Test 3: The mix is close.
 		{ // Test 4: One embarrassing line is allowed and two are not.
-			Ballots: testBallots(8, "BFA", "FAD"), Bad: map[string]int{"A": 1, "D": 2, "E": 3},
+			Ballots: testBallots(8, "BFA", "FAD"), Bad: map[string]int{"A": 2, "B": 1, "D": 2, "E": 3},
 			Want: []string{keep, all, "Not ready, with more than one embarrassing line: D, E."},
 		},
 	}
@@ -118,5 +118,8 @@ func TestRunScore(t *testing.T) {
 	}
 	if want := "B against F: 1 won, 1 lost, 0 with neither ranked."; !strings.Contains(out.String(), want) {
 		t.Errorf("output lacks %q", want)
+	}
+	if strings.Contains(out.String(), "against A:") {
+		t.Errorf("source A was scored:\n%s", out.String())
 	}
 }

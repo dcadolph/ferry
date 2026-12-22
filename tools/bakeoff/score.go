@@ -86,11 +86,12 @@ func runScore(w io.Writer, dir string, l *ledger, situations []entry, srcs []sou
 		return err
 	}
 	fmt.Fprintln(w)
-	for _, pair := range [][2]string{{"B", "F"}, {"C", "F"}, {"C", "B"}, {"B", "A"}, {"C", "A"}} {
+	for _, pair := range [][2]string{{"B", "F"}, {"C", "F"}, {"C", "B"}} {
 		d := fight(ballots, pair[0], pair[1])
 		fmt.Fprintf(w, "%s against %s: %d won, %d lost, %d with neither ranked.\n",
 			pair[0], pair[1], d.Wins, d.Losses, len(ballots)-d.Wins-d.Losses)
 	}
+	fmt.Fprintln(w, "Source A is a reference only: its length gives it away.")
 	fmt.Fprintln(w)
 	for _, line := range decide(ballots, srcs, bad) {
 		fmt.Fprintln(w, line)
@@ -98,8 +99,14 @@ func runScore(w io.Writer, dir string, l *ledger, situations []entry, srcs []sou
 	return nil
 }
 
+// atLeast returns the smallest whole count that is no less than num/den of n.
+func atLeast(n, num, den int) int {
+	return (n*num + den - 1) / den
+}
+
 // decide applies the design's rules. A win means eight of twelve, and the same share of any
-// other count. Anything closer goes to the cheaper choice.
+// other count. Anything closer goes to the cheaper choice. Source A is left out, since its length
+// tells the owner which line it is.
 func decide(ballots []ballot, srcs []source, bad map[string]int) []string {
 	need := atLeast(len(ballots), 2, 3)
 	var out []string
@@ -122,7 +129,7 @@ func decide(ballots []ballot, srcs []source, bad map[string]int) []string {
 	}
 	var unready []string
 	for _, s := range srcs {
-		if bad[s.Key] > 1 {
+		if s.Key != "A" && bad[s.Key] > 1 {
 			unready = append(unready, s.Key)
 		}
 	}

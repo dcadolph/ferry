@@ -71,6 +71,10 @@ func TestParseEntries(t *testing.T) {
 		In: head + head[len("Notes: ignored\n\n"):], Want: ErrEntries,
 	}, { // Test 11: Nothing at all.
 		In: "", Want: ErrEntries,
+	}, { // Test 12: A group.
+		In: head + "Group: fresh", WantResult: with(func(e *entry) { e.Group = groupFresh }),
+	}, { // Test 13: A group that does not exist.
+		In: head + "Group: stale", Want: ErrEntries,
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {

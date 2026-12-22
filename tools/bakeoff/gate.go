@@ -9,6 +9,7 @@ import (
 	"io"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,7 +20,36 @@ import (
 // gateWorkers caps how many yardstick calls run at once.
 const gateWorkers = 4
 
-// tasted is the gate's verdict on one yardstick line, next to what it should have been.
+// gateRuns is how many times the gate judges each scored line. The majority decides.
+const gateRuns = 3
+
+// maxOther is how many weak lines may be caught for a reason the yardstick does not name before
+// the reasons count as blurred.
+const maxOther = 2
+
+// bar is the target for the lines that share an expectation and a group.
+type bar struct {
+	// Name says what the bar counts.
+	Name string
+	// Expect is what the gate should say about the lines.
+	Expect expect
+	// Group is the set the lines belong to.
+	Group group
+	// Misses is how many lines the gate may get wrong.
+	Misses int
+}
+
+// bars returns every target. A scored line that fits none of them is a mistake in the yardstick.
+func bars() []bar {
+	return []bar{
+		{Name: "Famous strong lines passed", Expect: expectPass, Group: groupFamous},
+		{Name: "Fresh strong lines passed", Expect: expectPass, Group: groupFresh, Misses: 1},
+		{Name: "Fresh weak lines stopped", Expect: expectFail, Group: groupFresh, Misses: 1},
+		{Name: "Old weak drafts stopped", Expect: expectFail, Group: groupDraft},
+	}
+}
+
+// tasted is what the gate said about one yardstick line, next to what it should have said.
 type tasted struct {
 	// Title names the yardstick entry.
 	Title string `json:"title"`
@@ -27,40 +57,78 @@ type tasted struct {
 	Line string `json:"line"`
 	// Expect is what the gate should say.
 	Expect expect `json:"expect"`
-	// Verdict is what it said.
-	Verdict engine.Verdict `json:"verdict"`
-	// Passed reports whether the gate let the line through. A strong line may be borrowed,
-	// since it is famous by definition.
+	// Group is the set the line counts toward.
+	Group group `json:"group,omitempty"`
+	// Verdicts holds what the gate said each time.
+	Verdicts []engine.Verdict `json:"verdicts"`
+	// Passes is how many of the verdicts let the line through.
+	Passes int `json:"passes"`
+	// Passed reports whether most of the verdicts let the line through.
 	Passed bool `json:"passed"`
-	// RightReason reports whether a weak line failed for a reason the yardstick names.
+	// RightReason reports whether most of the verdicts named a reason the yardstick lists.
 	RightReason bool `json:"right_reason"`
 }
 
-// taste compares v with what e says the gate should do.
-func taste(e entry, v engine.Verdict) tasted {
-	fails := v.Fails
-	if e.Expect != expectFail {
-		fails = slices.DeleteFunc(slices.Clone(fails), func(f engine.Fail) bool {
-			return f == engine.FailBorrowed
-		})
-	}
-	return tasted{
-		Title: e.Title, Line: e.Line, Expect: e.Expect, Verdict: v,
-		Passed: len(fails) == 0,
-		RightReason: slices.ContainsFunc(fails, func(f engine.Fail) bool {
+// taste compares verdicts with what e says the gate should do. A famous line may be borrowed.
+func taste(e entry, verdicts []engine.Verdict) tasted {
+	r := tasted{Title: e.Title, Line: e.Line, Expect: e.Expect, Group: e.Group, Verdicts: verdicts}
+	var right int
+	for _, v := range verdicts {
+		if !slices.ContainsFunc(v.Fails, func(f engine.Fail) bool {
+			return f != engine.FailBorrowed || e.Group != groupFamous
+		}) {
+			r.Passes++
+		}
+		if slices.ContainsFunc(v.Fails, func(f engine.Fail) bool {
 			return slices.Contains(e.Reasons, f)
-		}),
+		}) {
+			right++
+		}
 	}
+	r.Passed = 2*r.Passes > len(verdicts)
+	r.RightReason = 2*right > len(verdicts)
+	return r
+}
+
+// wrong reports whether the gate got a scored line wrong.
+func (r tasted) wrong() bool {
+	return r.Expect != expectWatch && r.Passed != (r.Expect == expectPass)
+}
+
+// split reports whether the verdicts did not agree.
+func (r tasted) split() bool {
+	return r.Passes > 0 && r.Passes < len(r.Verdicts)
+}
+
+// other reports whether a weak line was stopped for a reason the yardstick does not name.
+func (r tasted) other() bool {
+	return r.Expect == expectFail && !r.Passed && !r.RightReason
+}
+
+// checkYardstick returns ErrEntries unless every entry has a line and either is watched or
+// counts toward a bar.
+func checkYardstick(entries []entry) error {
+	for _, e := range entries {
+		scored := slices.ContainsFunc(bars(), func(b bar) bool {
+			return b.Expect == e.Expect && b.Group == e.Group
+		})
+		switch {
+		case e.Line == "":
+			return fmt.Errorf("%w: %q needs a line", ErrEntries, e.Title)
+		case !scored && (e.Expect != expectWatch || e.Group != ""):
+			return fmt.Errorf("%w: %q: no bar for expect %q in group %q", ErrEntries, e.Title,
+				e.Expect, e.Group)
+		}
+	}
+	return nil
 }
 
 // runGate runs the gate alone on every line in entries, prints what it said, and saves the
-// verdicts in dir. It returns ErrTaste when fewer than nine in ten strong lines pass or when a
-// weak line gets through.
+// verdicts in dir. Scored lines run gateRuns times and watched ones once. It returns ErrTaste
+// when the gate misses a bar.
 func runGate(ctx context.Context, w io.Writer, l lab, dir string, entries []entry, now time.Time) error {
-	for _, e := range entries {
-		if e.Line == "" || e.Expect == "" {
-			return fmt.Errorf("%w: %q needs a line and what to expect", ErrEntries, e.Title)
-		}
+	if err := checkYardstick(entries); err != nil {
+		return err
 	}
 	c, _, err := l.client(claude.Options{Model: opus})
 	if err != nil {
@@ -71,19 +139,37 @@ func runGate(ctx context.Context, w io.Writer, l lab, dir string, entries []entr
 	if err != nil {
 		return err
 	}
-	results := make([]tasted, len(entries))
-	err = each(len(entries), gateWorkers, func(i int) error {
-		e := entries[i]
+	// job is one verdict to get: the entry and which of its runs this is.
+	type job struct{ entry, run int }
+	var jobs []job
+	verdicts := make([][]engine.Verdict, len(entries))
+	for i, e := range entries {
+		runs := gateRuns
+		if e.Expect == expectWatch {
+			runs = 1
+		}
+		verdicts[i] = make([]engine.Verdict, runs)
+		for run := range runs {
+			jobs = append(jobs, job{entry: i, run: run})
+		}
+	}
+	err = each(len(jobs), gateWorkers, func(i int) error {
+		j := jobs[i]
+		e := entries[j.entry]
 		candidate := engine.Candidate{OneLiner: e.Line, Spoken: e.Line}
 		v, err := eng.Gate(l.charged(ctx, "gate/"+e.Title), e.input(), skeletons[skeletonKey(e)], candidate)
 		if err != nil {
 			return fmt.Errorf("%s: %w", e.Title, err)
 		}
-		results[i] = taste(e, v)
+		verdicts[j.entry][j.run] = v
 		return nil
 	})
 	if err != nil {
 		return err
+	}
+	results := make([]tasted, len(entries))
+	for i, e := range entries {
+		results[i] = taste(e, verdicts[i])
 	}
 	path := filepath.Join(dir, "gate-"+now.Format("20060102-150405")+".json")
 	if err := saveJSON(path, results); err != nil {
@@ -131,52 +217,81 @@ func skeletonKey(e entry) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// reportGate prints every verdict and the two counts that matter. It returns ErrTaste when
-// either misses its target.
+// reportGate prints what the gate said about every line, then each bar. It returns ErrTaste when
+// the gate misses one. Lines the gate got wrong, wavered on, or stopped for another reason are
+// printed with every verdict in full.
 func reportGate(w io.Writer, results []tasted) error {
-	var strong, strongPassed, weak, weakFailed, rightReason int
+	var splits, others int
 	for _, r := range results {
-		mark := "ok   "
-		switch {
-		case r.Expect == expectWatch:
-			mark = "watch"
-		case r.Passed != (r.Expect == expectPass):
-			mark = "WRONG"
+		reportLine(w, r)
+		if r.split() {
+			splits++
 		}
-		said := "passed"
-		if !r.Passed {
-			said = "failed, " + r.Verdict.Reason()
-		}
-		fmt.Fprintf(w, "%s  %s: %s\n", mark, r.Title, said)
-		switch r.Expect {
-		case expectPass:
-			strong++
-			if r.Passed {
-				strongPassed++
-			}
-		case expectFail:
-			weak++
-			if !r.Passed {
-				weakFailed++
-			}
-			if r.RightReason {
-				rightReason++
-			}
+		if r.other() {
+			others++
 		}
 	}
-	need := atLeast(strong, 9, 10)
-	fmt.Fprintf(w, "\nStrong lines passed: %d of %d, needs %d.\n", strongPassed, strong, need)
-	fmt.Fprintf(w, "Weak lines stopped: %d of %d, needs all. For a reason we named: %d.\n",
-		weakFailed, weak, rightReason)
-	if strongPassed < need || weakFailed < weak {
+	fmt.Fprintln(w)
+	missed := false
+	for _, b := range bars() {
+		var total, right int
+		for _, r := range results {
+			if r.Expect != b.Expect || r.Group != b.Group {
+				continue
+			}
+			total++
+			if !r.wrong() {
+				right++
+			}
+		}
+		if total == 0 {
+			continue
+		}
+		fmt.Fprintf(w, "%s: %d of %d, needs %d.\n", b.Name, right, total, total-b.Misses)
+		missed = missed || right < total-b.Misses
+	}
+	fmt.Fprintf(w, "Lines the gate wavered on: %d.\n", splits)
+	fmt.Fprintf(w, "Weak lines caught for another reason: %d.\n", others)
+	if others > maxOther {
+		fmt.Fprintf(w, "More than %d means the reasons are blurred and need clearer wording.\n", maxOther)
+	}
+	if missed {
 		return ErrTaste
 	}
 	return nil
 }
 
-// atLeast returns the smallest whole count that is no less than num/den of n.
-func atLeast(n, num, den int) int {
-	return (n*num + den - 1) / den
+// reportLine prints what the gate said about one line.
+func reportLine(w io.Writer, r tasted) {
+	mark := "ok   "
+	switch {
+	case r.Expect == expectWatch:
+		mark = "watch"
+	case r.wrong():
+		mark = "WRONG"
+	}
+	fmt.Fprintf(w, "%s  %s: passed %d of %d", mark, r.Title, r.Passes, len(r.Verdicts))
+	if r.other() {
+		fmt.Fprint(w, ", caught, other reason")
+	}
+	if r.split() {
+		fmt.Fprint(w, ", wavered")
+	}
+	fmt.Fprintln(w)
+	if r.Expect != expectWatch && !r.wrong() && !r.split() && !r.other() {
+		return
+	}
+	for _, v := range r.Verdicts {
+		names := make([]string, len(v.Fails))
+		for i, f := range v.Fails {
+			names[i] = f.Label()
+		}
+		said := "no failures"
+		if len(names) > 0 {
+			said = strings.Join(names, ", ") + ": " + strings.Join(v.Problems, " ")
+		}
+		fmt.Fprintf(w, "         concluded %q, %s\n", v.Conclusion, said)
+	}
 }
 
 // each calls f for every index below n, at most workers at once, and joins the errors. After a

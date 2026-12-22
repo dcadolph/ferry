@@ -27,6 +27,19 @@ const (
 	expectWatch expect = "watch"
 )
 
+// group is the set a scored yardstick line belongs to. Each has its own bar.
+type group string
+
+// Groups a scored line can belong to.
+const (
+	// groupFamous holds lines known to work. Being borrowed does not count against them.
+	groupFamous group = "famous"
+	// groupFresh holds lines written for the yardstick.
+	groupFresh group = "fresh"
+	// groupDraft holds weak lines that ferry once wrote.
+	groupDraft group = "draft"
+)
+
 // entry is one situation, and for the yardstick one line about it.
 type entry struct {
 	// Title names the entry. It is unique within its file.
@@ -39,6 +52,8 @@ type entry struct {
 	Line string
 	// Expect is what the gate should say about Line.
 	Expect expect
+	// Group is the set a scored line counts toward. It is empty for a watched line.
+	Group group
 	// Reasons lists the failures that would be right for a weak line.
 	Reasons []engine.Fail
 }
@@ -49,8 +64,8 @@ func (e entry) input() engine.Input {
 }
 
 // parseEntries reads entries from text. A line that starts with "## " opens an entry and names
-// it, and each line under it is "Key: value" with the key Audience, Situation, Expect, or Line.
-// Text above the first entry is ignored. Every entry needs an audience and a situation.
+// it, and each line under it is "Key: value" with the key Audience, Situation, Expect, Group,
+// or Line. Text above the first entry is ignored. Every entry needs an audience and a situation.
 func parseEntries(text string) ([]entry, error) {
 	var out []entry
 	for i, raw := range strings.Split(text, "\n") {
@@ -96,6 +111,11 @@ func (e *entry) set(line string) error {
 		e.Situation = value
 	case "Line":
 		e.Line = value
+	case "Group":
+		e.Group = group(value)
+		if !slices.Contains([]group{groupFamous, groupFresh, groupDraft}, e.Group) {
+			return fmt.Errorf("unknown group %q", value)
+		}
 	case "Expect":
 		return e.setExpect(value)
 	default:

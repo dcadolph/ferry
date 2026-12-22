@@ -49,7 +49,7 @@ func TestBakeoffWhole(t *testing.T) {
 	t.Parallel()
 	dir, m := t.TempDir(), &testClaude{}
 	yardstick := filepath.Join(dir, "yardstick.md")
-	text := "## Strong\nExpect: pass\nAudience: a board\nSituation: It leaks.\nLine: A line.\n"
+	text := "## Strong\nExpect: pass\nGroup: famous\nAudience: a board\nSituation: It leaks.\nLine: A line.\n"
 	if err := os.WriteFile(yardstick, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
