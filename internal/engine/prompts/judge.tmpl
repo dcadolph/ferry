@@ -1,0 +1,36 @@
+These comparisons all describe the same situation, and all of them are safe to say. Rank them by
+which one the speaker should say.
+
+<summary>
+{{.Summary}}
+</summary>
+
+<audience>
+{{.Audience}}
+</audience>
+
+The turn to deliver: {{.Skeleton.Turn}}
+
+<finalists>
+{{- range .Entries}}
+
+{{.Label}}
+One-liner: {{.OneLiner}}
+Spoken: {{.Spoken}}
+{{- end}}
+</finalists>
+
+Judge each as something heard once, across a table, by this audience. In this order of weight:
+
+1. Does it change how the listener sees the situation, or only describe it?
+2. Would they repeat it to someone else tomorrow, close to word for word?
+3. Is there one clear picture, there at once, with no setup?
+4. Does it sound like a person talking? Would this speaker be glad to have said it?
+
+Longer is not better. Clever is not better: a line that makes the listener admire the speaker
+loses to a line that makes them see the problem. A line they have heard before loses to a fresh
+one. Between two equals, take the shorter.
+
+Order lists every label once, best first. The note is one sentence on why the first beat the
+second.
+{{- template "retryNote" .}}

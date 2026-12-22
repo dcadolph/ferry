@@ -1,0 +1,32 @@
+This comparison was picked. Make it as sharp as it can be.
+
+<summary>
+{{.Summary}}
+</summary>
+
+<audience>
+{{.Audience}}
+</audience>
+
+{{template "skeletonBlock" .Skeleton}}
+
+{{template "analogyBlock" .Candidate}}
+{{- with .Verdict.Fix}}
+
+A suggestion from the check: {{.}}
+Use it only if it makes the line better.
+{{- end}}
+
+Keep the image and the turn. Everything else can go.
+
+Say it out loud in your head. Cut every word the ear does not miss. Swap a general word for the
+exact one: not "animal" but "crocodile", not "a while" but "till August". Move the surprise to the
+last few words, and end there. If the last sentence explains the one before it, delete it.
+
+If the line is already right, return it unchanged. Shorter is the usual direction, but do not cut
+the detail that makes the picture.
+
+Keep the limits: the one-liner is one or two sentences and 30 words at most, and the spoken
+version is one to three sentences and 60 words at most. Keep two to four mappings. The breaking
+point is the first place a sharp listener would push, and what the speaker can say back.
+{{- template "retryNote" .}}

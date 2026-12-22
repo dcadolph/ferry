@@ -1,6 +1,5 @@
-Draft one analogy for the situation below, drawn from the single world in the world tag. Other
-drafts are being written from other worlds at the same time, so stay inside this one and make it
-as strong as this world allows.
+Write one comparison for the situation below, using the single image in the image tag. Others are
+being written from other images at the same time, so stay with this one.
 
 <summary>
 {{.Summary}}
@@ -12,30 +11,30 @@ as strong as this world allows.
 
 {{template "skeletonBlock" .Skeleton}}
 
-<world>{{.World}}</world>
+<image>
+World: {{.Image.World}}
+Scene: {{.Image.Scene}}
+Why it works: {{.Image.Mechanism}}
+Move: {{.Image.Move}}
+</image>
 
-The audience has to know this world from everyday life, well enough to reason inside it without
-explanation. Use the part of it they have lived or watched, not a specialist corner.
+Deliver the turn, and let everything else go. The listener already knows who the players are and
+what the numbers are. Leave out every part of the real situation that the image does not need.
+You may drop players, costs, steps, and history. You may not change what the listener ends up
+believing.
 
-Copy the shape, not the surface. Give every part of the skeleton a counterpart: each player, the
-constraint, the tradeoff, the cost of doing nothing, and the decision. Run the causal chain the
-same way, link for link, so a listener who reasons inside the analogy reaches the conclusion the
-real situation calls for.
+The one-liner is one or two sentences, 30 words at most. It has to work alone, said cold in the
+middle of a meeting. Start inside the image. Put the surprise at the end, and stop there.
 
-The spoken version is two or three sentences the speaker can say without notes. It carries the
-spine: what keeps happening, where that leads, and the choice. A counterpart that does not fit in
-those sentences still belongs in the mappings. The decision line is the part of the spoken
-version that points at the choice. The mappings say what stands for what. The breaking point
-names where the comparison stops matching reality. Every analogy breaks somewhere, and naming the
-place honestly lets the speaker get there before a skeptic does.
-{{- with .Dropped}}
+The spoken version is one to three sentences, 60 words at most, for when the speaker has a moment
+longer. It uses the same image and adds only what makes it land harder: a cost, a detail that can
+be seen, or the choice. It is not the one-liner explained.
 
-Earlier drafts from other worlds did not hold up when they were checked:
-<dropped>
-{{- range .}}
-- {{.}}
-{{- end}}
-</dropped>
-Avoid the same failures.
-{{- end}}
+Say it as "we" or about the thing itself. Do not open by asking the listener to imagine something.
+Do not decode: no "in other words", no "the ransom is the discount", no "that's what we're doing
+here". If it needs decoding, the image is wrong, so find the version of the scene that does not.
+
+The mappings are for the speaker's own use. Give two to four, only the ones that carry weight.
+The breaking point is the first place a sharp listener would push, and what the speaker can say
+back, in two sentences at most.
 {{- template "retryNote" .}}

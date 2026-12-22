@@ -1,0 +1,54 @@
+Find images for the situation below. You are not writing lines yet. You are looking for the scene
+that makes the turn impossible to miss.
+
+<summary>
+{{.Summary}}
+</summary>
+
+<audience>
+{{.Audience}}
+</audience>
+
+{{template "skeletonBlock" .Skeleton}}
+{{- with .Preferred}}
+
+The speaker asked for these worlds. Give one image from inside each of them, and keep it:
+{{- range .}}
+- {{.}}
+{{- end}}
+{{- end}}
+{{- with .Tried}}
+
+These were already tried and failed:
+<tried>
+{{- range .}}
+- {{.}}
+{{- end}}
+</tried>
+Go somewhere else entirely. Do not repair them.
+{{- end}}
+
+List twenty images. For each, give the world in a few words, the scene in one sentence, the
+mechanism, and the move it makes. The mechanism is the reason it works: what in the scene forces
+the listener to the turn. If you cannot name one, the image is decoration, so replace it.
+
+Start from the turn, not from the subject. Ask where else in life a person makes exactly this
+mistake, or faces exactly this bind, and where it would be obvious to everyone watching.
+
+Range widely. Use at least twelve different parts of life across the twenty: animals, weather,
+the sea, money, crime, courtrooms, theater, music, war, childhood, marriage, neighbors, farming,
+medicine, religion, games, travel, history, film, food, sleep, funerals. Small domestic scenes
+are as good as grand ones.
+
+Cars, leaking roofs, duct tape, building a house, kitchens, sports teams, and sinking ships are
+where everyone goes first. List at most two of these in all, and keep one only if it beats every
+fresh image at its move.
+
+Then keep the six strongest. Keep an image when:
+- the listener would reach the turn without being told what the image means,
+- it is a different kind of thing from the real problem, not the same trouble in new clothes,
+- it takes no setup, because this audience already has the scene in their head,
+- what is lost in it is as serious as the real stakes,
+- it would not embarrass the speaker or insult the person listening.
+The six must come from six different worlds and must not all make the same move.
+{{- template "retryNote" .}}
