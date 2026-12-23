@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -50,19 +49,19 @@ func TestRunVote(t *testing.T) {
 	saveTestLines(t, dir, situations)
 	var out bytes.Buffer
 	first := strings.NewReader("1 1 2\n1 2\n7 1 2\nx\n1 2 3\n6\nq\n")
-	if err := runVote(first, &out, dir, situations, testKeys, testReverse); err != nil {
+	if err := runVote(first, &out, screen{cols: maxCols}, dir, situations, testKeys, testReverse); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"1. line of f", "6. line of a", "1 is there twice", "that is 2, and it takes 3",
-		`"7" is not a number from 1 to 6`, `"x" is not a number`, "1 of 2 are saved",
-		"You are saying it to the garden committee.",
+		"1. line of f", "6. line of a", "You typed 1 twice.", "Type exactly 3 of the numbers",
+		"Use only the numbers 1 to 6.", "1 of 2 are saved",
+		"You are talking to the garden committee.",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output lacks %q", want)
 		}
 	}
-	if err := runVote(strings.NewReader("4,5,6\n\n"), &out, dir, situations, testKeys, testReverse); err != nil {
+	if err := runVote(strings.NewReader("456\n\n"), &out, screen{cols: maxCols}, dir, situations, testKeys, testReverse); err != nil {
 		t.Fatal(err)
 	}
 	var got []ballot
@@ -85,7 +84,7 @@ func TestRunVoteBlind(t *testing.T) {
 	dir, situations := t.TempDir(), testSituations(t, 1)
 	saveTestLines(t, dir, situations)
 	var out bytes.Buffer
-	if err := runVote(strings.NewReader("1 2 3\n\n"), &out, dir, situations, testKeys, testReverse); err != nil {
+	if err := runVote(strings.NewReader("1 2 3\n\n"), &out, screen{cols: maxCols}, dir, situations, testKeys, testReverse); err != nil {
 		t.Fatal(err)
 	}
 	for _, word := range []string{"opus", "fable", "ferry", "source", "prompt"} {
@@ -102,27 +101,57 @@ func TestRunVoteGaps(t *testing.T) {
 	dir := t.TempDir()
 	saveTestLines(t, dir, situations, "A", "B", "C", "D")
 	var out bytes.Buffer
-	if err := runVote(strings.NewReader("2 1\n\n"), &out, dir, situations, testKeys, testReverse); err != nil {
+	if err := runVote(strings.NewReader("2 1\n\n"), &out, screen{cols: maxCols}, dir, situations, testKeys, testReverse); err != nil {
 		t.Fatal(err)
 	}
-	if want := "Your top 2, best first, e.g. 2 1: "; !strings.Contains(out.String(), want) {
+	if want := "Which 2 would you say? Best first: "; !strings.Contains(out.String(), want) {
 		t.Errorf("output lacks %q:\n%s", want, out.String())
 	}
-	err := runVote(strings.NewReader(""), &out, t.TempDir(), situations, testKeys, testReverse)
+	err := runVote(strings.NewReader(""), &out, screen{cols: maxCols}, t.TempDir(), situations, testKeys, testReverse)
 	if !errors.Is(err, ErrUnfinished) {
 		t.Errorf("no lines yet: got error %v, want %v", err, ErrUnfinished)
 	}
 }
 
-// TestExample checks that a sample answer only uses numbers on the screen.
-func TestExample(t *testing.T) {
+// TestRunVoteBack checks that going back asks again: from the second question, from the next
+// situation, and from the very first question, where there is nothing to go back to.
+func TestRunVoteBack(t *testing.T) {
 	t.Parallel()
-	for n, want := range map[int]string{1: "1", 2: "2 1", 3: "3 2 1"} {
-		t.Run(fmt.Sprintf("%d lines", n), func(t *testing.T) {
-			t.Parallel()
-			if got := example(n); got != want {
-				t.Errorf("got %q, want %q", got, want)
-			}
-		})
+	dir, situations := t.TempDir(), testSituations(t, 2)
+	saveTestLines(t, dir, situations)
+	var out bytes.Buffer
+	in := strings.NewReader("b\n123\nb\n321\n\nb\n654\n1\n123\n\n")
+	if err := runVote(in, &out, screen{cols: maxCols}, dir, situations, testKeys, testReverse); err != nil {
+		t.Fatal(err)
+	}
+	var got []ballot
+	if err := loadJSON(filepath.Join(dir, votesFile), &got); err != nil {
+		t.Fatal(err)
+	}
+	shown := []string{"F", "E", "D", "C", "B", "A"}
+	want := []ballot{
+		{Situation: "The pump", Shown: shown, Top: []string{"A", "B", "C"}, Embarrassing: []string{"F"}},
+		{Situation: "Flaky tests", Shown: shown, Top: []string{"F", "E", "D"}},
+	}
+	if diff := cmp.Diff(want, got, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// TestRunVoteWidth checks that no line runs past the screen, so no word is cut at the edge.
+func TestRunVoteWidth(t *testing.T) {
+	t.Parallel()
+	const cols = 50
+	dir, situations := t.TempDir(), testSituations(t, 1)
+	saveTestLines(t, dir, situations)
+	var out bytes.Buffer
+	if err := runVote(strings.NewReader("123\n\n"), &out, screen{cols: cols}, dir, situations, testKeys, testReverse); err != nil {
+		t.Fatal(err)
+	}
+	text, _, _ := strings.Cut(out.String(), "Which 3")
+	for line := range strings.SplitSeq(text, "\n") {
+		if n := len([]rune(line)); n > cols {
+			t.Errorf("line is %d columns, want %d or fewer: %q", n, cols, line)
+		}
 	}
 }

@@ -50,7 +50,7 @@ func Hang(prefix, text string, cols int) string {
 	}
 	width := utf8.RuneCountInString(prefix)
 	room := max(cols-width, minWidth/2)
-	lines := strings.Split(wrap(text, room), "\n")
+	lines := strings.Split(Wrap(text, room), "\n")
 	indent := strings.Repeat(" ", width)
 	for i := range lines {
 		if i == 0 {

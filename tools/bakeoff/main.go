@@ -116,7 +116,7 @@ func bakeoff(ctx context.Context, args []string, in io.Reader, w io.Writer, newC
 		for i, s := range srcs {
 			keys[i] = s.Key
 		}
-		return runVote(in, w, o.dir, situations, keys, rand.Shuffle)
+		return runVote(in, w, screenOf(w), o.dir, situations, keys, rand.Shuffle)
 	default:
 		return runScore(w, o.dir, book, situations, srcs)
 	}

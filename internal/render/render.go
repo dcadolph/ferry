@@ -30,7 +30,7 @@ var textSource string
 func textTemplate(cols int) (*template.Template, error) {
 	l := layout{cols: Width(cols)}
 	return template.New("text").Funcs(template.FuncMap{
-		"wrap":      func(s string) string { return wrap(s, l.cols) },
+		"wrap":      func(s string) string { return Wrap(s, l.cols) },
 		"hang":      func(prefix, s string) string { return Hang(prefix, s, l.cols) },
 		"winner":    winner,
 		"others":    others,
@@ -110,9 +110,9 @@ func fancyOut(w io.Writer, s string) error {
 	return nil
 }
 
-// wrap breaks each line of s at spaces so no line runs past cols runes. A word longer than
+// Wrap breaks each line of s at spaces so no line runs past cols runes. A word longer than
 // cols gets a line of its own. Existing line breaks are kept and runs of spaces collapse to one.
-func wrap(s string, cols int) string {
+func Wrap(s string, cols int) string {
 	lines := strings.Split(s, "\n")
 	for i, line := range lines {
 		lines[i] = wrapLine(line, cols)

@@ -405,7 +405,7 @@ func TestWrap(t *testing.T) {
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
 			t.Parallel()
-			if diff := cmp.Diff(test.WantResult, wrap(test.In, test.Cols)); diff != "" {
+			if diff := cmp.Diff(test.WantResult, Wrap(test.In, test.Cols)); diff != "" {
 				t.Errorf("mismatch (-want +got):\n%s", diff)
 			}
 		})
