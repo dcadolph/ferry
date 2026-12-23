@@ -105,9 +105,12 @@ func (r tasted) other() bool {
 	return r.Expect == expectFail && !r.Passed && !r.RightReason
 }
 
-// checkYardstick returns ErrEntries unless every entry has a line and either is watched or
-// counts toward a bar.
+// checkYardstick returns ErrEntries unless there are entries, and every one has a line and
+// either is watched or counts toward a bar.
 func checkYardstick(entries []entry) error {
+	if len(entries) == 0 {
+		return fmt.Errorf("%w: no lines for the gate", ErrEntries)
+	}
 	for _, e := range entries {
 		scored := slices.ContainsFunc(bars(), func(b bar) bool {
 			return b.Expect == e.Expect && b.Group == e.Group
@@ -115,6 +118,8 @@ func checkYardstick(entries []entry) error {
 		switch {
 		case e.Line == "":
 			return fmt.Errorf("%w: %q needs a line", ErrEntries, e.Title)
+		case len(e.Rivals) > 0:
+			return fmt.Errorf("%w: %q: only a line the judge ranks has rivals", ErrEntries, e.Title)
 		case !scored && (e.Expect != expectWatch || e.Group != ""):
 			return fmt.Errorf("%w: %q: no bar for expect %q in group %q", ErrEntries, e.Title,
 				e.Expect, e.Group)
@@ -123,10 +128,11 @@ func checkYardstick(entries []entry) error {
 	return nil
 }
 
-// runGate runs the gate alone on every line in entries, prints what it said, and saves the
-// verdicts in dir. Scored lines run gateRuns times and watched ones once. It returns ErrTaste
+// runGate runs the gate alone on every line in entries but the ones for the judge, prints what it
+// said, and saves the verdicts in dir. Scored lines run gateRuns times and watched ones once. It returns ErrTaste
 // when the gate misses a bar.
 func runGate(ctx context.Context, w io.Writer, l lab, dir string, entries []entry, now time.Time) error {
+	entries = slices.DeleteFunc(slices.Clone(entries), forJudge)
 	if err := checkYardstick(entries); err != nil {
 		return err
 	}

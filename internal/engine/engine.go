@@ -3,6 +3,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -105,6 +106,28 @@ func (e *Engine) Gate(ctx context.Context, in Input, sk Skeleton, c Candidate) (
 	r.skeleton = sk
 	checked, err := r.gate(ctx, StepGate, 1, 1, c)
 	return checked.Verdict, err
+}
+
+// Judge runs only the judge on candidates, for the situation that in describes and sk was pulled
+// from. It returns two rankings. The first call sees the candidates in the order given and the
+// second in the opposite order, as in a full run. Place.Draft is an index in candidates. It
+// fails when either call does.
+func (e *Engine) Judge(ctx context.Context, in Input, sk Skeleton, candidates []Candidate) ([]Judged, error) {
+	r, err := e.start(in)
+	if err != nil {
+		return nil, err
+	}
+	r.skeleton = sk
+	checked := make([]Checked, len(candidates))
+	order := make([]int, len(candidates))
+	for i, c := range candidates {
+		checked[i], order[i] = Checked{Candidate: c}, i
+	}
+	judged, errs := r.judgeBoth(ctx, order, checked)
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	return judged, ctx.Err()
 }
 
 // SystemPrompt returns the standing instructions every request carries.

@@ -25,6 +25,8 @@ const (
 	expectFail expect = "fail"
 	// expectWatch marks a line whose verdict is shown and never scored.
 	expectWatch expect = "watch"
+	// expectFirst marks a line that the judge should rank above its rivals. The gate skips it.
+	expectFirst expect = "first"
 )
 
 // group is the set a scored yardstick line belongs to. Each has its own bar.
@@ -50,7 +52,9 @@ type entry struct {
 	Situation string
 	// Line is the comparison to gate. It is empty in the bake-off's situations.
 	Line string
-	// Expect is what the gate should say about Line.
+	// Rivals lists weaker lines for the same situation. Only a line the judge ranks has any.
+	Rivals []string
+	// Expect is what the gate or the judge should say about Line.
 	Expect expect
 	// Group is the set a scored line counts toward. It is empty for a watched line.
 	Group group
@@ -65,7 +69,8 @@ func (e entry) input() engine.Input {
 
 // parseEntries reads entries from text. A line that starts with "## " opens an entry and names
 // it, and each line under it is "Key: value" with the key Audience, Situation, Expect, Group,
-// or Line. Text above the first entry is ignored. Every entry needs an audience and a situation.
+// Line, or Rival. Rival may repeat. Text above the first entry is ignored. Every entry needs an
+// audience and a situation.
 func parseEntries(text string) ([]entry, error) {
 	var out []entry
 	for i, raw := range strings.Split(text, "\n") {
@@ -111,6 +116,8 @@ func (e *entry) set(line string) error {
 		e.Situation = value
 	case "Line":
 		e.Line = value
+	case "Rival":
+		e.Rivals = append(e.Rivals, value)
 	case "Group":
 		e.Group = group(value)
 		if !slices.Contains([]group{groupFamous, groupFresh, groupDraft}, e.Group) {
@@ -124,13 +131,13 @@ func (e *entry) set(line string) error {
 	return nil
 }
 
-// setExpect reads "pass", "watch", or "fail" with the reasons that would be right after it,
+// setExpect reads "pass", "watch", "first", or "fail" with the reasons that would be right after it,
 // e.g. "fail same_problem, borrowed".
 func (e *entry) setExpect(value string) error {
 	word, rest, _ := strings.Cut(value, " ")
 	e.Expect = expect(word)
 	switch e.Expect {
-	case expectPass, expectWatch:
+	case expectPass, expectWatch, expectFirst:
 		if rest != "" {
 			return fmt.Errorf("%s takes no reasons, got %q", word, rest)
 		}
@@ -145,6 +152,6 @@ func (e *entry) setExpect(value string) error {
 		}
 		return nil
 	default:
-		return fmt.Errorf("expect must be pass, fail, or watch, got %q", word)
+		return fmt.Errorf("expect must be pass, fail, watch, or first, got %q", word)
 	}
 }

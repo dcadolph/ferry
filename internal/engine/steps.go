@@ -180,21 +180,27 @@ func (r *run) gate(ctx context.Context, step Step, round, item int, c Candidate)
 	return out, nil
 }
 
-// judgeAll ranks the survivors, which index res.Checked, in two calls at once. The second call
-// sees them in the opposite order under fresh letters, so neither a place in the list nor a
-// letter helps a draft twice. A call that fails is a note, and pick works with what is left.
-// Only a context that is done ends in an error.
-func (r *run) judgeAll(ctx context.Context, survivors []int, res *Result) error {
+// judgeBoth ranks the drafts that order indexes in checked, in two calls at once. The second
+// call sees them in the opposite order under fresh letters, so neither a place in the list nor a
+// letter helps a draft twice. It returns the ranking and the error of each call.
+func (r *run) judgeBoth(ctx context.Context, order []int, checked []Checked) ([]Judged, []error) {
 	const calls = 2
 	judged := make([]Judged, calls)
 	errs := make([]error, calls)
 	each(ctx, calls, r.e.cfg.Workers, func(i int) {
-		order := slices.Clone(survivors)
+		order := slices.Clone(order)
 		if i == 1 {
 			slices.Reverse(order)
 		}
-		judged[i], errs[i] = r.judge(ctx, i+1, i*len(survivors), order, res.Checked)
+		judged[i], errs[i] = r.judge(ctx, i+1, i*len(order), order, checked)
 	})
+	return judged, errs
+}
+
+// judgeAll ranks the survivors, which index res.Checked. A call that fails is a note, and pick
+// works with what is left. Only a context that is done ends in an error.
+func (r *run) judgeAll(ctx context.Context, survivors []int, res *Result) error {
+	judged, errs := r.judgeBoth(ctx, survivors, res.Checked)
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("judge step: %w", err)
 	}

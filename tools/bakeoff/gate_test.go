@@ -222,6 +222,7 @@ func TestRunGateRefuses(t *testing.T) {
 		{Change: func(e *entry) { e.Expect = expectWatch }},                     // Test 3: Watched, in a group.
 		{Change: func(e *entry) { e.Expect = expectFail }},                      // Test 4: Famous and weak.
 		{Change: func(e *entry) { e.Expect, e.Group = expectPass, groupDraft }}, // Test 5: Strong draft.
+		{Change: func(e *entry) { e.Rivals = []string{"Theirs."} }},             // Test 6: Rivals.
 	}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {

@@ -29,6 +29,8 @@ type testCall struct {
 type testClaude struct {
 	// Gate answers the gate and the recheck. Nil passes everything.
 	Gate func(prompt string) engine.Verdict
+	// Judge picks the one-liner that wins a ranking. Nil ranks drafts in the order written.
+	Judge func(prompt string) string
 	// Err, when set, returns the error for a request, or nil to answer it.
 	Err func(req engine.Request) error
 	// mu guards calls.
@@ -111,6 +113,11 @@ func (m *testClaude) reply(model string, req engine.Request) (string, error) {
 		}
 		if !slices.Contains(labels, "A") {
 			slices.Reverse(labels)
+		}
+		if m.Judge != nil {
+			before, _, _ := strings.Cut(req.Prompt, "\nOne-liner: "+m.Judge(req.Prompt)+"\n")
+			best := before[len(before)-1:]
+			labels = append([]string{best}, slices.DeleteFunc(labels, func(s string) bool { return s == best })...)
 		}
 		return testJSON(engine.Ranking{Order: labels, Note: "it bites"}), nil
 	default:

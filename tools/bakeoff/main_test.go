@@ -30,6 +30,8 @@ func TestBakeoffUsage(t *testing.T) {
 		"run --dir x --limit 5 --sources B --parallel 0", // Test 12: No work at once.
 		"score --dir x extra",                            // Test 13: A stray word.
 		"score --dir x --limit 5",                        // Test 14: A flag it does not take.
+		"judge --dir x --yardstick y",                    // Test 15: The judge with no limit.
+		"judge --dir x --limit 5",                        // Test 16: The judge with no yardstick.
 	}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
@@ -49,7 +51,8 @@ func TestBakeoffWhole(t *testing.T) {
 	t.Parallel()
 	dir, m := t.TempDir(), &testClaude{}
 	yardstick := filepath.Join(dir, "yardstick.md")
-	text := "## Strong\nExpect: pass\nGroup: famous\nAudience: a board\nSituation: It leaks.\nLine: A line.\n"
+	text := "## Strong\nExpect: pass\nGroup: famous\nAudience: a board\nSituation: It leaks.\nLine: A line.\n" +
+		"## Set\nExpect: first\nAudience: a board\nSituation: It leaks.\nLine: Mine.\nRival: Theirs.\n"
 	if err := os.WriteFile(yardstick, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -63,12 +66,13 @@ func TestBakeoffWhole(t *testing.T) {
 		}
 	}
 	do("", "gate", "--yardstick", yardstick, "--limit", "100")
+	do("", "judge", "--yardstick", yardstick, "--limit", "100")
 	do("", "run", "--limit", "100", "--old-ferry", old, "--only", "1,2,3")
 	do("", "run", "--limit", "100", "--old-ferry", old)
 	do(strings.Repeat("1 2 3\n\n", 12), "vote")
 	do("", "score")
 	for _, want := range []string{
-		"18 lines to get, 0 already saved.", "54 lines to get, 18 already saved.",
+		"right in both orders: 1 of 1", "18 lines to get, 0 already saved.", "54 lines to get, 18 already saved.",
 		"All 12 are answered.", "B against F:", "the steps:",
 	} {
 		if !strings.Contains(out.String(), want) {

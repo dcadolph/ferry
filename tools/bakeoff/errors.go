@@ -13,8 +13,8 @@ var (
 	ErrEntries = errors.New("bad entries")
 	// ErrSource means a source gave no line because something broke.
 	ErrSource = errors.New("source failed")
-	// ErrTaste means the gate missed its target on the yardstick.
-	ErrTaste = errors.New("the gate missed its target")
+	// ErrTaste means the gate or the judge missed its target on the yardstick.
+	ErrTaste = errors.New("missed the yardstick's target")
 	// ErrUnfinished means there is not enough saved work for the command to go on.
 	ErrUnfinished = errors.New("unfinished")
 	// ErrStore means a saved file could not be read or written.

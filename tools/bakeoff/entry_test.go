@@ -75,6 +75,11 @@ func TestParseEntries(t *testing.T) {
 		In: head + "Group: fresh", WantResult: with(func(e *entry) { e.Group = groupFresh }),
 	}, { // Test 13: A group that does not exist.
 		In: head + "Group: stale", Want: ErrEntries,
+	}, { // Test 14: A line for the judge, with two rivals.
+		In: head + "Expect: first\nLine: A line.\nRival: Two.\nRival: Three.",
+		WantResult: with(func(e *entry) {
+			e.Expect, e.Line, e.Rivals = expectFirst, "A line.", []string{"Two.", "Three."}
+		}),
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {

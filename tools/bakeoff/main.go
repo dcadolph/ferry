@@ -1,7 +1,8 @@
-// Bakeoff measures ferry against its rivals. It runs the gate alone on lines whose answer is
-// known, gets one line from each of six sources for twelve situations, shows them to the owner
-// blind, and scores the answers. The gate and run commands call Claude and cost money, so both
-// need a spending limit, and the limit covers every command run on the same folder.
+// Bakeoff measures ferry against its rivals. It runs the gate and the judge alone on lines
+// whose answer is known, gets one line from each of six sources for twelve situations, shows
+// them to the owner blind, and scores the answers. The gate, judge, and run commands call
+// Claude and cost money, so each needs a spending limit, and the limit covers every command run
+// on the same folder.
 package main
 
 import (
@@ -24,6 +25,7 @@ import (
 const usage = `Usage: bakeoff <command> --dir <folder> [flags]
 
   gate   Run the gate alone on the yardstick. Needs --yardstick and --limit.
+  judge  Run the judge alone on the yardstick. Needs --yardstick and --limit.
   run    Get the lines. Needs --limit, and --old-ferry for source A.
   vote   Judge the lines blind.
   score  Show who won, once every situation is judged.
@@ -64,7 +66,7 @@ func bakeoff(ctx context.Context, args []string, in io.Reader, w io.Writer, newC
 		return fmt.Errorf("%w:\n%s", ErrUsage, usage)
 	}
 	name := args[0]
-	if !slices.Contains([]string{"gate", "run", "vote", "score"}, name) {
+	if !slices.Contains([]string{"gate", "judge", "run", "vote", "score"}, name) {
 		return fmt.Errorf("%w: unknown command %q\n%s", ErrUsage, name, usage)
 	}
 	o, err := parseOptions(name, args[1:], w)
@@ -84,7 +86,7 @@ func bakeoff(ctx context.Context, args []string, in io.Reader, w io.Writer, newC
 		ctx, stop = signal.NotifyContext(ctx, os.Interrupt)
 		defer stop()
 	}
-	if name == "gate" {
+	if name == "gate" || name == "judge" {
 		text, err := os.ReadFile(o.yardstick)
 		if err != nil {
 			return fmt.Errorf("%w: %w", ErrStore, err)
@@ -92,6 +94,9 @@ func bakeoff(ctx context.Context, args []string, in io.Reader, w io.Writer, newC
 		entries, err := parseEntries(string(text))
 		if err != nil {
 			return err
+		}
+		if name == "judge" {
+			return runJudge(ctx, w, l, o.dir, entries, time.Now())
 		}
 		return runGate(ctx, w, l, o.dir, entries, time.Now())
 	}
@@ -124,7 +129,7 @@ func parseOptions(name string, args []string, w io.Writer) (options, error) {
 	f.SetOutput(w)
 	f.StringVar(&o.dir, "dir", "", "Folder that keeps the bake-off's files.")
 	switch name {
-	case "gate":
+	case "gate", "judge":
 		f.StringVar(&o.yardstick, "yardstick", "", "File of lines whose answer is known.")
 		f.Float64Var(&o.limit, "limit", 0, "Most to spend in dollars, over every command on the folder.")
 	case "run":
@@ -147,7 +152,7 @@ func parseOptions(name string, args []string, w io.Writer) (options, error) {
 		return o, fmt.Errorf("%w: --dir is required", ErrUsage)
 	case o.spends(name) && (!(o.limit > 0) || math.IsInf(o.limit, 0)):
 		return o, fmt.Errorf("%w: --limit is required: this command spends money", ErrUsage)
-	case name == "gate" && o.yardstick == "":
+	case (name == "gate" || name == "judge") && o.yardstick == "":
 		return o, fmt.Errorf("%w: --yardstick is required", ErrUsage)
 	case name == "run" && o.parallel < 1:
 		return o, fmt.Errorf("%w: --parallel must be at least 1", ErrUsage)
@@ -157,7 +162,7 @@ func parseOptions(name string, args []string, w io.Writer) (options, error) {
 
 // spends reports whether the command called name calls Claude.
 func (options) spends(name string) bool {
-	return name == "gate" || name == "run"
+	return name == "gate" || name == "judge" || name == "run"
 }
 
 // narrow keeps the situations and sources the flags ask for. Source A needs the old binary.
