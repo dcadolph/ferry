@@ -81,6 +81,8 @@ type Skeleton struct {
 	Act string `json:"act" desc:"What people here do and why it feels fine. A verb phrase, never a noun."`
 	// Undoes is what doing that quietly takes away.
 	Undoes string `json:"undoes" desc:"What doing that quietly takes away. One sentence."`
+	// Knew is whether the people knew, when the harm happened, that they were causing it.
+	Knew Knew `json:"knew" desc:"Whether they knew, at the moment of harm, that they were causing it."`
 	// Turn is the one thing that, once seen, makes the belief fall apart.
 	Turn string `json:"turn" desc:"The one thing that, once seen, breaks that belief. One sentence."`
 	// Stakes is what is really lost, and whether it can be got back.
@@ -186,6 +188,9 @@ type Hearing struct {
 	// Names holds the words of the line that name the real situation, copied exactly. It is empty
 	// when the line shows only a picture.
 	Names string `json:"names" desc:"Exact words from the line that name the real thing, or empty."`
+	// Knew is whether the people sounded as if they knew, when the harm happened, that they were
+	// causing it.
+	Knew Knew `json:"knew" desc:"Whether they knew, at the moment of harm, that they were causing it."`
 }
 
 // Verdict is the gate's decision on one comparison. The model writes the fields of a reply in

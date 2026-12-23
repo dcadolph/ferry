@@ -16,6 +16,8 @@ const (
 	rounds = 2
 	// unnamedProblem is what is wrong with a line that never names the real situation.
 	unnamedProblem = "Someone who hears only the one-liner cannot tell what it is about."
+	// blamedProblem is what is wrong with a line that makes honest people sound as if they knew.
+	blamedProblem = "Someone who hears only the one-liner would think these people knew what they were doing."
 	// alphabet holds the labels for judged drafts. A second round runs only when nothing has
 	// passed, so the most a run judges is two lines more than MaxWorlds, and two calls over them
 	// use 16 letters.
@@ -222,8 +224,8 @@ func (r *run) hear(ctx context.Context, round, item int, c Candidate) (Hearing, 
 
 // gate has c heard cold and then decides whether it is safe to say. Step is StepGate for a draft
 // and StepRecheck for a sharpened line. A call that fails leaves the conclusion empty and names
-// the failure as the only problem. A line whose own words do not name the real situation drifts,
-// whatever the gate says.
+// the failure as the only problem. A line whose own words do not name the real situation drifts, and
+// one that makes honest people sound as if they knew leaves a false belief, whatever the gate says.
 func (r *run) gate(ctx context.Context, step Step, round, item int, c Candidate) (Checked, error) {
 	out := Checked{Candidate: c, Round: round}
 	heard, err := r.hear(ctx, round, item, c)
@@ -245,6 +247,10 @@ func (r *run) gate(ctx context.Context, step Step, round, item int, c Candidate)
 	if !heard.named(c.OneLiner) && !slices.Contains(v.Fails, FailDrifts) {
 		v.Fails = append(v.Fails, FailDrifts)
 		v.Problems = append(v.Problems, unnamedProblem)
+	}
+	if heard.blames(data.Skeleton) && !slices.Contains(v.Fails, FailFalseBelief) {
+		v.Fails = append(v.Fails, FailFalseBelief)
+		v.Problems = append(v.Problems, blamedProblem)
 	}
 	out.Verdict = v
 	ev.Status, ev.Detail = StatusKept, ""

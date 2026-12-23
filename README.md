@@ -123,11 +123,13 @@ takes nine steps.
 4. **Draft.** It writes one comparison from each scene it kept: a one-liner, and a longer version
    for when you have a moment more. The real problem stays in the line.
 5. **Hear.** A separate call gets each one-liner and your audience, and nothing about the
-   situation. It says what the line is about and which words told it so.
+   situation. It says what the line is about, which words told it so, and whether the people in it
+   sound as if they knew what they were doing.
 6. **Gate.** Another call hears each line as your listener would and writes down what they would
    conclude. A line is dropped if the stranger could not tell what it was about, if the people in
-   the picture are doing something different, if it leads to the wrong choice or a false belief, if
-   it makes the loss look small or talks down, or if people have heard it before.
+   the picture are doing something different, if honest people come across as knowing, if it leads
+   to the wrong choice or a false belief, if it makes the loss look small or talks down, or if
+   people have heard it before.
 7. **Judge.** Two calls rank the plain lines and the comparisons together, the second in the
    opposite order so no line wins by its place in the list. ferry adds up the ranks. A comparison
    comes before a plain line only when both calls put it ahead.

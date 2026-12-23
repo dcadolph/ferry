@@ -236,6 +236,12 @@ func (h Hearing) named(line string) bool {
 	return found
 }
 
+// blames reports whether h took the people for knowing what they did when the harm happened, and s
+// says they did not. Any other pair of answers is fine.
+func (h Hearing) blames(s Skeleton) bool {
+	return h.Knew == KnewYes && s.Knew == KnewNo
+}
+
 // checkText adds what is wrong with the three parts every line has, plain or not.
 func (f *flaws) checkText(oneLiner, spoken, breaksDown string) {
 	f.require("one_liner", oneLiner)

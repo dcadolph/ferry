@@ -42,6 +42,24 @@ func (m Move) known() bool {
 	return slices.Contains(m.Enum(), string(m))
 }
 
+// Knew says whether people knew, when the harm happened, that they were causing it.
+type Knew string
+
+// Answers to whether they knew.
+const (
+	// KnewYes means they knew at that moment.
+	KnewYes Knew = "knew"
+	// KnewNo means they did not know at that moment.
+	KnewNo Knew = "did_not_know"
+	// KnewUnclear means the words do not say.
+	KnewUnclear Knew = "cant_tell"
+)
+
+// Enum returns every answer.
+func (Knew) Enum() []string {
+	return []string{string(KnewYes), string(KnewNo), string(KnewUnclear)}
+}
+
 // Fail is a reason a comparison is not safe to say.
 type Fail string
 

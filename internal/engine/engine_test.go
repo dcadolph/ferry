@@ -1075,3 +1075,51 @@ func TestSkeletonAndGate(t *testing.T) {
 		t.Errorf("gate error %v, want %v", err, ErrNoSummary)
 	}
 }
+
+// TestGateKnew checks that a line fails for a false belief only when a stranger thinks the people
+// knew and the skeleton says they did not, and that the gate's own reason is never listed twice.
+func TestGateKnew(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		Heard, Real Knew
+		Gate        []Fail
+		WantFails   []Fail
+	}{
+		{Heard: KnewYes, Real: KnewNo, WantFails: []Fail{FailFalseBelief}}, // Test 0: Honest people blamed.
+		{Heard: KnewYes, Real: KnewYes},                                    // Test 1: They did know.
+		{Heard: KnewYes, Real: KnewUnclear},                                // Test 2: The summary does not say.
+		{Heard: KnewNo, Real: KnewNo},                                      // Test 3: Heard right.
+		{Heard: KnewUnclear, Real: KnewNo},                                 // Test 4: The line does not say.
+		{Heard: KnewNo, Real: KnewYes},                                     // Test 5: Heard as kinder.
+		{ // Test 6: The gate said so already.
+			Heard: KnewYes, Real: KnewNo, Gate: []Fail{FailFalseBelief}, WantFails: []Fail{FailFalseBelief},
+		},
+	}
+	for testNum, test := range tests {
+		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
+			t.Parallel()
+			e := New(CompleterFunc(func(_ context.Context, req Request) (string, error) {
+				var reply any = Hearing{About: "a leak", Wrong: "they wait", Names: "the leak", Knew: test.Heard}
+				if req.Step == StepGate {
+					v := Verdict{Conclusion: "fix it", Fails: test.Gate}
+					if len(test.Gate) > 0 {
+						v.Problems = []string{"they look bad"}
+					}
+					reply = v
+				}
+				b, err := json.Marshal(reply)
+				return string(b), err
+			}))
+			sk := testSkeleton()
+			sk.Knew = test.Real
+			got, err := e.Gate(t.Context(), Input{Summary: "It leaks.", Audience: "a board"}, sk,
+				Candidate{OneLiner: "We leave the leak.", Spoken: "We leave the leak."})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(test.WantFails, got.Verdict.Fails, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("fails mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}

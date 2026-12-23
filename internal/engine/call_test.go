@@ -113,7 +113,7 @@ func TestReplySchemaOrder(t *testing.T) {
 		In: Skeleton{},
 		WantOrder: []string{
 			"players", "constraint", "tradeoff", "cost_of_inaction", "decision", "point",
-			"belief", "act", "undoes", "turn", "stakes", "moves", "causal_chain",
+			"belief", "act", "undoes", "knew", "turn", "stakes", "moves", "causal_chain",
 		},
 	}, { // Test 1: A draft writes its lines before the parts drawn from them.
 		In:        Candidate{},
