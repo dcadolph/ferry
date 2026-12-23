@@ -49,7 +49,7 @@ func TestFancyText(t *testing.T) {
 			"trap, small ask", "Cause and effect", "Images", "Round 2", "✓ 1  bear · trap",
 			"  3  wasps · unmask", "Drafts", "│ #", " PASSED ", " DROPPED ", "talks down, easy out",
 			"▸ It scolds the listener.", "No problems found.", "Listener concludes:", "Rankings",
-			"1 bear (F)", "The bear bites back.", "Sharpened", "Silly tide.",
+			"Undoes", "Stranger hears: a campsite", "Named by: the bear", "1 bear (F)", "The bear bites back.", "Sharpened", "Silly tide.",
 		},
 	}, { // Test 2: A light background renders the same layout.
 		Cols: 60, ShowWork: true, WantParts: []string{"╭", " PASSED ", "▸ "},
@@ -98,6 +98,30 @@ func TestFancyText(t *testing.T) {
 				t.Errorf("%d boxes close after the last title, want 1:\n%s", n, got[say:])
 			}
 		})
+	}
+}
+
+// TestFancyPlain checks that a plain line shows no world, mappings, or move, as the winner, as
+// another finalist, and in the work.
+func TestFancyPlain(t *testing.T) {
+	t.Parallel()
+	plain := engine.Finalist{Candidate: testPlain(), Verdict: testPass()}
+	res := engine.Result{
+		Finalists: []engine.Finalist{plain, plain},
+		Checked:   []engine.Checked{{Candidate: testPlain(), Verdict: testPass(), Round: 1}},
+	}
+	got := testStrip(newFancy(80, true).textOut(res, true))
+	for _, want := range []string{
+		"Where a sharp listener would push", "Pushback: They may say", "said plainly   PASSED   round 1",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output lacks %q:\n%s", want, got)
+		}
+	}
+	for _, unwanted := range []string{"What stands for what", "World", "Where it breaks", "Breaks:", " · round"} {
+		if strings.Contains(got, unwanted) {
+			t.Errorf("output has %q:\n%s", unwanted, got)
+		}
 	}
 }
 

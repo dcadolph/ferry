@@ -35,6 +35,15 @@ func testCandidate(world string, move engine.Move) engine.Candidate {
 	}
 }
 
+// testPlain returns a line with no picture.
+func testPlain() engine.Candidate {
+	return engine.Candidate{
+		OneLiner:   "We restart it every morning, so nobody fixes the leak.",
+		Spoken:     "We restart it every morning. That is why nobody has fixed the leak.",
+		BreaksDown: "They may say the restart works.",
+	}
+}
+
 // testPass returns the verdict of a comparison that passed.
 func testPass() engine.Verdict {
 	return engine.Verdict{Conclusion: "The restarts make it worse."}
@@ -80,6 +89,8 @@ func testResult() engine.Result {
 			Decision:       "spend a week on the fix now",
 			Point:          "the restarts cost more than the fix",
 			Belief:         "the restart is free",
+			Act:            "restart it each morning, because it works",
+			Undoes:         "nobody has to look for the leak",
 			Turn:           "the restart is what lets it grow",
 			Stakes:         "a night of orders, gone for good",
 			Moves:          []engine.Move{engine.MoveTrap, engine.MoveSmallAsk},
@@ -104,7 +115,9 @@ func testResult() engine.Result {
 			Keep: []int{2, 1},
 		}},
 		Checked: []engine.Checked{
-			{Candidate: bear, Verdict: testPass(), Round: 1},
+			{Candidate: bear, Verdict: testPass(), Round: 1, Hearing: engine.Hearing{
+				About: "a campsite", Wrong: "they feed a bear", Names: "the bear",
+			}},
 			{Candidate: testCandidate("wolf", engine.MoveSmallAsk), Verdict: testDrop(), Round: 2},
 			{Candidate: tide, Verdict: testPass(), Round: 1},
 			{Candidate: choir, Verdict: testPass(), Round: 2},
@@ -169,6 +182,8 @@ const testTextSkeleton = `Skeleton:
   Decision          spend a week on the fix now
   Point             the restarts cost more than the fix
   Belief            the restart is free
+  Act               restart it each morning, because it works
+  Undoes            nobody has to look for the leak
   Turn              the restart is what lets it grow
   Stakes            a night of orders, gone for good
   Moves             trap, small ask
@@ -208,6 +223,12 @@ const (
 `
 )
 
+// testTextHeard is what a stranger heard in the first draft of testResult, as text.
+const testTextHeard = `    Stranger hears: a campsite
+    Doing wrong: they feed a bear
+    Named by: the bear
+`
+
 // testTextDraft returns the text output for one draft from world.
 func testTextDraft(world, title, verdict string) string {
 	return "\n" + testRule(world+" · "+title) + "    We keep feeding the " + world + ".\n\n" +
@@ -216,12 +237,12 @@ func testTextDraft(world, title, verdict string) string {
 
 // testTextDrafts returns the text output for the drafts of testResult.
 func testTextDrafts() string {
-	return `  World  Round  Verdict
+	return `  Line   Round  Verdict
   bear   1      passed
   wolf   2      dropped
   tide   1      passed
   choir  2      passed
-` + testTextDraft("bear", "trap · round 1 · passed", testTextPass) +
+` + testTextDraft("bear", "trap · round 1 · passed", testTextHeard+testTextPass) +
 		testTextDraft("wolf", "small ask · round 2 · dropped", testTextDrop) +
 		testTextDraft("tide", "danger · round 1 · passed", testTextPass) +
 		testTextDraft("choir", "absurdity · round 2 · passed", testTextPass)
@@ -268,6 +289,8 @@ const testTextEmptyWork = `Skeleton:
   Decision
   Point
   Belief
+  Act
+  Undoes
   Turn
   Stakes
   Moves
@@ -293,6 +316,11 @@ func TestText(t *testing.T) {
 	one.Finalists = one.Finalists[:1]
 	noted.Notes = []string{"only 2 drafts passed the check"}
 	noted.Finalists[0].Note = "kept as is"
+	plain, second := testResult(), testResult()
+	plain.Finalists[0] = engine.Finalist{Candidate: testPlain(), Verdict: testPass()}
+	plain.Finalists = plain.Finalists[:2]
+	second.Finalists[1] = engine.Finalist{Candidate: testPlain(), Verdict: testPass()}
+	second.Finalists = second.Finalists[:2]
 	tests := []struct {
 		In         engine.Result
 		WantResult string
@@ -307,6 +335,29 @@ func TestText(t *testing.T) {
 		In: one, WantResult: testTextWinner + testTextSay,
 	}, { // Test 4: Notes are not part of the text, since the command prints them on stderr.
 		In: noted, WantResult: testTextPlain(),
+	}, { // Test 5: A plain winner has no world and nothing that stands for anything.
+		In: plain, WantResult: `Where a sharp listener would push:
+They may say the restart works.
+
+One more:
+
+` + testTextOther("tide") + `Say it like this:
+We restart it every morning, so nobody fixes the leak.
+
+or, with a moment longer:
+We restart it every morning. That is why nobody has fixed the leak.
+`,
+	}, { // Test 6: A plain line that did not win says so where a world would be.
+		In: second, WantResult: testTextWinner + `One more:
+
+  said plainly
+    We restart it every morning, so nobody fixes the leak.
+
+    We restart it every morning. That is why nobody has fixed the leak.
+
+    Pushback: They may say the restart works.
+
+` + testTextSay,
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
@@ -325,6 +376,10 @@ func TestText(t *testing.T) {
 // TestWork checks the work section on its own, as printed when nothing passed.
 func TestWork(t *testing.T) {
 	t.Parallel()
+	plain := engine.Result{Checked: []engine.Checked{{
+		Candidate: testPlain(), Verdict: testDrop(), Round: 1,
+		Hearing: engine.Hearing{About: "can't tell", Wrong: "can't tell"},
+	}}}
 	noWinner := testResult()
 	noWinner.Finalists, noWinner.Judged = nil, nil
 	tests := []struct {
@@ -336,6 +391,18 @@ func TestWork(t *testing.T) {
 		In: engine.Result{}, WantResult: testTextEmptyWork,
 	}, { // Test 2: A full run adds the rankings and the sharpened texts.
 		In: testResult(), WantResult: testTextWork(),
+	}, { // Test 3: A plain draft has no move, and a stranger found nothing real in it.
+		In: plain, WantResult: strings.TrimSuffix(testTextEmptyWork, "  (none)\n") + `  Line          Round  Verdict
+  said plainly  1      dropped
+
+` + testRule("said plainly · round 1 · dropped") + `    We restart it every morning, so nobody fixes the leak.
+
+    We restart it every morning. That is why nobody has fixed the leak.
+
+    Stranger hears: can't tell
+    Doing wrong: can't tell
+    Named by: (none)
+` + testTextDrop,
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {

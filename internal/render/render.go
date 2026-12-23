@@ -44,7 +44,7 @@ func textTemplate(cols int) (*template.Template, error) {
 		"table":     l.table,
 		"rule":      l.rule,
 		"draft":     l.draft,
-		"verdict":   l.verdict,
+		"check":     l.check,
 		"rankings":  l.rankings,
 		"sharpened": sharpened,
 	}).Parse(textSource)
@@ -53,10 +53,10 @@ func textTemplate(cols int) (*template.Template, error) {
 // Text writes res to w: with showWork first the work that Work prints and a blank line, then
 // what stands for what in the winner, where it breaks, and its world, then the other finalists
 // with the second best last, and at the end the winner's lines, so the output always ends on
-// the text to say. When st is on, the output is the styled layout with panels, tables, and
-// colors for a dark background unless st is set for a light one. Otherwise it is plain text.
-// Either way it fits the width that Width makes of cols. Nothing is written when a template
-// fails.
+// the text to say. A plain winner shows only where a listener would push before the others. When
+// st is on, the output is the styled layout with panels, tables, and colors for a dark background
+// unless st is set for a light one. Otherwise it is plain text. Either way it fits the width that
+// Width makes of cols. Nothing is written when a template fails.
 func Text(w io.Writer, res engine.Result, showWork bool, st Style, cols int) error {
 	if st.On() {
 		return fancyOut(w, newFancy(cols, !st.light).textOut(res, showWork))
@@ -69,11 +69,11 @@ func Text(w io.Writer, res engine.Result, showWork bool, st Style, cols int) err
 }
 
 // Work writes the work behind res to w: the skeleton, every image with the kept ones marked,
-// every draft with its verdict, the rankings, and the check of each sharpened text. A sharpened
-// text that did not pass is printed there, since its finalist is then the draft. Work suits a
-// run where nothing passed, since it leaves out the missing finalists. It is styled or plain as
-// Text describes, and fits the width that Width makes of cols. Nothing is written when the
-// template fails.
+// every draft with what a stranger heard in it and its verdict, the rankings, and the check of
+// each sharpened text. A sharpened text that did not pass is printed there, since its finalist is
+// then the draft. Work suits a run where nothing passed, since it leaves out the missing
+// finalists. It is styled or plain as Text describes, and fits the width that Width makes of
+// cols. Nothing is written when the template fails.
 func Work(w io.Writer, res engine.Result, st Style, cols int) error {
 	if st.On() {
 		return fancyOut(w, newFancy(cols, !st.light).work(res))

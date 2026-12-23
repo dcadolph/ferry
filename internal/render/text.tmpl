@@ -1,5 +1,9 @@
 {{define "finalists" -}}
 {{$w := winner .Finalists -}}
+{{if $w.Candidate.Plain -}}
+Where a sharp listener would push:
+{{wrap $w.Candidate.BreaksDown}}
+{{else -}}
 What stands for what:
 {{range $w.Candidate.Mappings}}{{hang "- " (printf "%s -> %s" .Analogy .Real)}}
 {{else}}(none)
@@ -8,7 +12,7 @@ Where it breaks:
 {{wrap $w.Candidate.BreaksDown}}
 
 {{wrap (printf "World: %s" $w.Candidate.World)}}
-{{with others .Finalists}}
+{{end}}{{with others .Finalists}}
 {{more (len .)}}:
 {{range .}}
 {{other .Candidate}}
@@ -33,6 +37,8 @@ Skeleton:
 {{field "Decision" $s.Decision}}
 {{field "Point" $s.Point}}
 {{field "Belief" $s.Belief}}
+{{field "Act" $s.Act}}
+{{field "Undoes" $s.Undoes}}
 {{field "Turn" $s.Turn}}
 {{field "Stakes" $s.Stakes}}
 {{field "Moves" (moves $s.Moves)}}
@@ -52,7 +58,7 @@ Drafts:
 {{rule .}}
 {{draft .Candidate}}
 
-{{verdict .Verdict}}
+{{check .}}
 {{end}}
 {{- else -}}
 {{"  (none)"}}
@@ -69,7 +75,7 @@ Sharpened:
 {{if not .Verdict.Passed}}{{draft .Candidate}}
 
 {{end -}}
-{{verdict .Verdict}}
+{{check .}}
 {{end -}}
 {{end -}}
 {{end}}

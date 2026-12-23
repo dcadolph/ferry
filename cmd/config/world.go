@@ -16,7 +16,7 @@ var DefaultWorld []string
 // hold a comma-separated list.
 var FlagWorld = pflag.Flag{
 	Name:     KeyWorld,
-	Usage:    "World you prefer, e.g. farming. It goes first if it holds up. Repeat it or use commas.",
+	Usage:    "World you prefer, e.g. farming. It beats other comparisons if it holds up. Repeat it or use commas.",
 	Value:    &FlagSliceValue{},
 	DefValue: strings.Join(DefaultWorld, ","),
 }

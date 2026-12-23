@@ -1,6 +1,7 @@
 package render
 
 import (
+	"cmp"
 	"slices"
 	"strconv"
 	"strings"
@@ -156,35 +157,51 @@ func (l layout) images(scouted []engine.Scouted) string {
 	return strings.Join(blocks, "\n\n")
 }
 
-// table returns one row per draft with its world, round, and verdict, under a header.
+// table returns one row per draft with its name, round, and verdict, under a header.
 func (l layout) table(checked []engine.Checked) string {
-	worldCol := len("World")
+	nameCol := len("Line")
 	for _, c := range checked {
-		worldCol = max(worldCol, utf8.RuneCountInString(c.Candidate.World))
+		nameCol = max(nameCol, utf8.RuneCountInString(c.Candidate.Name()))
 	}
-	lines := []string{pad + padRight("World", worldCol) + "  Round  Verdict"}
+	lines := []string{pad + padRight("Line", nameCol) + "  Round  Verdict"}
 	for _, c := range checked {
-		lines = append(lines, pad+padRight(c.Candidate.World, worldCol)+"  "+
+		lines = append(lines, pad+padRight(c.Candidate.Name(), nameCol)+"  "+
 			padRight(strconv.Itoa(c.Round), len("Round"))+"  "+verdictWord(c.Verdict.Passed()))
 	}
 	return strings.Join(lines, "\n")
 }
 
-// rule returns a divider line that names a checked comparison: its world, move, round, and
-// verdict, followed by a line to the width.
+// rule returns a divider line that names a checked line: its world and move, or that it is plain,
+// then its round and verdict, followed by a rule to the width.
 func (l layout) rule(c engine.Checked) string {
-	label := strings.Join([]string{
-		c.Candidate.World, c.Candidate.Move.Label(), "round " + strconv.Itoa(c.Round),
-		verdictWord(c.Verdict.Passed()),
-	}, " · ")
+	names := []string{c.Candidate.Name()}
+	if !c.Candidate.Plain() {
+		names = append(names, c.Candidate.Move.Label())
+	}
+	label := strings.Join(append(names, "round "+strconv.Itoa(c.Round),
+		verdictWord(c.Verdict.Passed())), " · ")
 	used := len(pad) + 3 + utf8.RuneCountInString(label) + 1
 	tail := max(l.cols-used, 3)
 	return pad + "── " + label + " " + strings.Repeat("─", tail)
 }
 
-// draft returns the one-liner of a comparison above its spoken version, indented.
+// draft returns the one-liner of c above its spoken version, indented.
 func (l layout) draft(c engine.Candidate) string {
 	return Hang(subPad, c.OneLiner, l.cols) + "\n\n" + Hang(subPad, c.Spoken, l.cols)
+}
+
+// check returns what a stranger heard in c, when someone heard it, and then the gate's result.
+func (l layout) check(c engine.Checked) string {
+	verdict := l.verdict(c.Verdict)
+	if c.Hearing.About == "" {
+		return verdict
+	}
+	return strings.Join([]string{
+		Hang(subPad+"Stranger hears: ", c.Hearing.About, l.cols),
+		Hang(subPad+"Doing wrong: ", c.Hearing.Wrong, l.cols),
+		Hang(subPad+"Named by: ", cmp.Or(c.Hearing.Names, none), l.cols),
+		verdict,
+	}, "\n")
 }
 
 // verdict returns the gate's result: what a listener would conclude, then the reasons it failed
@@ -226,10 +243,20 @@ func (l layout) rankings(judged []engine.Judged) string {
 	return strings.Join(blocks, "\n\n")
 }
 
-// other returns a finalist that is not the winner: its world, its lines, and where it breaks.
+// other returns a finalist that is not the winner: its world or that it is plain, its lines, and
+// where it breaks.
 func (l layout) other(c engine.Candidate) string {
-	return Hang(pad, c.World, l.cols) + "\n" + l.draft(c) + "\n\n" +
-		Hang(subPad+"Breaks: ", c.BreaksDown, l.cols)
+	return Hang(pad, c.Name(), l.cols) + "\n" + l.draft(c) + "\n\n" +
+		Hang(subPad+breaksLabel(c), c.BreaksDown, l.cols)
+}
+
+// breaksLabel returns the label in front of where c breaks. A plain line has no picture to break,
+// so its label is about what a listener would say back.
+func breaksLabel(c engine.Candidate) string {
+	if c.Plain() {
+		return "Pushback: "
+	}
+	return "Breaks: "
 }
 
 // winner returns the best finalist, or an empty one when there are none.

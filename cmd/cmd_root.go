@@ -23,16 +23,18 @@ import (
 )
 
 // longHelp is the root command's help text.
-const longHelp = `ferry turns a plain summary of a messy situation into a comparison you can say
-out loud, one that changes how your listener sees it.
+const longHelp = `ferry turns a plain summary of a messy situation into a line you can say out
+loud, one that changes how your listener sees it. The line may be a comparison
+or the plain truth.
 
 Give the summary as arguments, with --file, or on stdin. Quote it so the shell
 keeps it in one piece. Every argument is summary text, so ferry has no
-subcommands. ferry works out what your listener has wrong, looks for images far
-from the problem, and drafts a line from each of the best six. It checks every
-line for a wrong conclusion and for talking down, ranks what passes, and
+subcommands. ferry works out what people are doing and what that undoes. It
+says so plainly in two lines, and drafts comparisons from up to four scenes of
+people doing the same thing. It checks that a stranger can tell what each line
+is about and that none leads to a wrong conclusion, ranks what passes, and
 sharpens the best three. It prints them with the one to say last, along with
-what stands for what and where the comparison breaks.
+where a listener would push back.
 
 Your summary is sent to Claude. Remove names, company names, and other specifics
 from day-job material first. ferry does not scrub anything itself.
@@ -238,12 +240,12 @@ func darkBackground(in, out any) bool {
 }
 
 // resultNotes returns every note about a finished run: the ones about the run, then each
-// finalist's own with its world in front, best finalist first.
+// finalist's own with its name in front, best finalist first.
 func resultNotes(res engine.Result) []string {
 	notes := slices.Clone(res.Notes)
 	for _, f := range res.Finalists {
 		if f.Note != "" {
-			notes = append(notes, f.Candidate.World+": "+f.Note)
+			notes = append(notes, f.Candidate.Name()+": "+f.Note)
 		}
 	}
 	return notes
