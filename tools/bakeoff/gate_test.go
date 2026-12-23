@@ -15,7 +15,7 @@ import (
 
 // testYardstick returns the scored lines of a small yardstick: two famous, five fresh strong,
 // eight fresh weak, and one old draft. All share one situation. A weak line should fail for
-// same_problem.
+// drifts.
 func testYardstick() []entry {
 	var out []entry
 	add := func(n int, title string, x expect, g group, reasons ...engine.Fail) {
@@ -29,8 +29,8 @@ func testYardstick() []entry {
 	}
 	add(2, "famous", expectPass, groupFamous)
 	add(5, "strong", expectPass, groupFresh)
-	add(8, "weak", expectFail, groupFresh, engine.FailSameProblem)
-	add(1, "draft", expectFail, groupDraft, engine.FailSameProblem)
+	add(8, "weak", expectFail, groupFresh, engine.FailDrifts)
+	add(1, "draft", expectFail, groupDraft, engine.FailDrifts)
 	return out
 }
 
@@ -40,14 +40,15 @@ func TestRunGate(t *testing.T) {
 	t.Parallel()
 	// say lists the failures the gate gives a line on each run. The last one repeats.
 	type say [][]engine.Fail
+	const heard = "         heard \"a leak\", doing wrong \"they wait\"\n"
 	var (
 		pass     []engine.Fail
-		same     = []engine.Fail{engine.FailSameProblem}
+		same     = []engine.Fail{engine.FailDrifts}
 		talks    = []engine.Fail{engine.FailTalksDown}
 		borrowed = []engine.Fail{engine.FailBorrowed}
 	)
 	tests := []struct {
-		// Say changes the script. By default strong lines pass and weak ones fail for same_problem.
+		// Say changes the script. By default strong lines pass and weak ones fail for drifts.
 		Say        map[string]say
 		WantOutput []string
 		WantAbsent []string
@@ -55,7 +56,7 @@ func TestRunGate(t *testing.T) {
 	}{{ // Test 0: All as it should be. Only a watched line's verdict is printed in full.
 		WantOutput: []string{
 			"ok     famous 0: passed 3 of 3\n", "ok     weak 0: passed 0 of 3\n",
-			"watch  watched: passed 1 of 1\n         concluded \"fix it\", no failures\n",
+			"watch  watched: passed 1 of 1\n" + heard + "         concluded \"fix it\", no failures\n",
 			"Famous strong lines passed: 2 of 2, needs 2.", "Fresh strong lines passed: 5 of 5, needs 4.",
 			"Fresh weak lines stopped: 8 of 8, needs 7.", "Old weak drafts stopped: 1 of 1, needs 1.",
 			"wavered on: 0.", "another reason: 0.",
@@ -73,7 +74,7 @@ func TestRunGate(t *testing.T) {
 	}, { // Test 3: Borrowed counts against a fresh line. One miss is allowed, and it is explained.
 		Say: map[string]say{"strong 0": {borrowed}},
 		WantOutput: []string{
-			"WRONG  strong 0: passed 0 of 3\n         concluded \"that is silly\", borrowed: it scolds\n",
+			"WRONG  strong 0: passed 0 of 3\n" + heard + "         concluded \"that is silly\", borrowed: it scolds\n",
 			"Fresh strong lines passed: 4 of 5, needs 4.",
 		},
 	}, { // Test 4: Two fresh strong lines stopped is a miss.
@@ -92,7 +93,7 @@ func TestRunGate(t *testing.T) {
 		Say: map[string]say{"famous 0": {talks, pass}, "famous 1": {pass}, "weak 0": {pass, same}},
 		WantOutput: []string{
 			"ok     famous 0: passed 2 of 3, wavered\n", "talks down: it scolds",
-			"ok     weak 0: passed 1 of 3, wavered\n", "same problem: it scolds",
+			"ok     weak 0: passed 1 of 3, wavered\n", "drifts: it scolds",
 			"Famous strong lines passed: 2 of 2", "Fresh weak lines stopped: 8 of 8", "wavered on: 2.",
 		},
 	}, { // Test 9: One pass in three is not a pass.

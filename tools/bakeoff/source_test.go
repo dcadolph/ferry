@@ -52,16 +52,16 @@ func TestNewFerry(t *testing.T) {
 				t.Errorf("got line %q, want %q", got.Line, want)
 			}
 			calls := m.Calls()
-			if len(calls) != 22 {
-				t.Errorf("got %d calls, want 22", len(calls))
+			if len(calls) != 36 {
+				t.Errorf("got %d calls, want 36", len(calls))
 			}
 			for _, c := range calls {
 				if (c.Model == fable) != test.WantFable[c.Req.Step] {
 					t.Errorf("step %s ran on %s", c.Req.Step, c.Model)
 				}
 			}
-			if _, n := l.ledger.total("run/" + test.Key + "/"); n != 22 {
-				t.Errorf("recorded %d calls, want 22", n)
+			if _, n := l.ledger.total("run/" + test.Key + "/"); n != 36 {
+				t.Errorf("recorded %d calls, want 36", n)
 			}
 		})
 	}

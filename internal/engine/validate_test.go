@@ -30,7 +30,7 @@ func TestCleanSkeleton(t *testing.T) {
 	}, { // Test 1: An empty skeleton names every missing part.
 		In: Skeleton{}, WantResult: Skeleton{},
 		WantProblem: "decision is empty; point is empty; cost_of_inaction is empty; " +
-			"belief is empty; turn is empty; stakes is empty; " +
+			"belief is empty; act is empty; undoes is empty; turn is empty; stakes is empty; " +
 			"moves needs one or two of the listed moves; " +
 			"players needs at least one entry with a name; " +
 			"causal_chain needs at least 2 links, got 0",

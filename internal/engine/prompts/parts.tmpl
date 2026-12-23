@@ -12,6 +12,8 @@ Cost of doing nothing: {{.CostOfInaction}}
 Decision: {{.Decision}}
 Point to land: {{.Point}}
 Belief: {{.Belief}}
+Act: {{.Act}}
+What the act undoes: {{.Undoes}}
 Turn: {{.Turn}}
 Stakes: {{.Stakes}}
 Moves: {{range $i, $m := .Moves}}{{if $i}}, {{end}}{{$m}}{{end}}
@@ -24,12 +26,16 @@ Causal chain:
 
 {{define "analogyBlock" -}}
 <analogy>
+{{- if not .Plain}}
 <world>{{.World}}</world>
+{{- end}}
 One-liner: {{.OneLiner}}
 Spoken: {{.Spoken}}
+{{- with .Mappings}}
 Mappings:
-{{- range .Mappings}}
+{{- range .}}
 - {{.Analogy}} stands for {{.Real}}
+{{- end}}
 {{- end}}
 Where it breaks down: {{.BreaksDown}}
 </analogy>

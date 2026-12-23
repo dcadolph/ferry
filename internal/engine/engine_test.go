@@ -145,11 +145,15 @@ func says(v any) []testReply {
 	return []testReply{{Text: toJSON(v)}}
 }
 
-// testScript returns replies that let every step succeed, and then applies overrides. The scout
+// testScript returns replies that let every step succeed, and then applies overrides. The gate
+// stops both plain lines, so only comparisons are left unless a test passes "gate/". The scout
 // keeps world1 to world6, and both judges rank them in that order.
 func testScript(overrides map[string][]testReply) map[string][]testReply {
 	replies := map[string][]testReply{
 		"skeleton": says(testSkeleton()),
+		"plain":    says(testPlain()),
+		"hear":     says(testHearing()),
+		"gate/":    says(testFailed()),
 		"scout":    says(testScouted()),
 		"draft/*": {{From: func(req Request) string {
 			return toJSON(testCandidate(promptWorld(req.Prompt)))
@@ -196,6 +200,8 @@ func testSkeleton() Skeleton {
 		Decision:       "fund a rebuild of the pipeline or keep patching",
 		Point:          "the cheap fix has become the expensive one",
 		Belief:         "patching is free",
+		Act:            "patch it by hand each time, because it only takes an hour",
+		Undoes:         "nobody sees that it is getting worse",
 		Turn:           "the patches are what is breaking it",
 		Stakes:         "a release that cannot be got back",
 		Moves:          []Move{MoveTrap, MoveSmallAsk},
@@ -238,6 +244,21 @@ func testSharp(world string) Candidate {
 	c := testCandidate(world)
 	c.OneLiner = "Shut the " + world + " gate."
 	return c
+}
+
+// testPlain returns two usable plain lines.
+func testPlain() PlainLines {
+	line := func(text string) PlainLine {
+		return PlainLine{OneLiner: text, Spoken: text + " It adds up.", BreaksDown: "it is only a patch"}
+	}
+	return PlainLines{Lines: []PlainLine{
+		line("The patch is what we keep choosing."), line("The release is what we keep risking."),
+	}}
+}
+
+// testHearing returns what a stranger might take from a line.
+func testHearing() Hearing {
+	return Hearing{About: "a pipeline that keeps breaking", Wrong: "they patch it by hand"}
 }
 
 // testPass returns a verdict with no failures.
@@ -294,6 +315,108 @@ func checkedLines(checked []Checked) []string {
 		lines[i] = fmt.Sprintf("%d %s %s", c.Round, c.Candidate.World, outcome)
 	}
 	return lines
+}
+
+// comparedLines describes each checked comparison as checkedLines does, without the plain lines.
+func comparedLines(checked []Checked) []string {
+	return checkedLines(slices.DeleteFunc(slices.Clone(checked), func(c Checked) bool {
+		return c.Candidate.Plain()
+	}))
+}
+
+// TestRunPlain checks what a run does with its plain lines.
+func TestRunPlain(t *testing.T) {
+	t.Parallel()
+	const plainNote = "The plain version is stronger than any comparison I found."
+	fail := []testReply{{Err: errTestModel}}
+	pass := says(testPass())
+	// lead returns a judge reply that puts the lines whose second word is given first.
+	lead := func(first ...string) []testReply {
+		return []testReply{{From: func(req Request) string { return toJSON(testRanking(req.Prompt, first...)) }}}
+	}
+	const patch, release = "patch", "release"
+	tests := []struct {
+		Replies   map[string][]testReply
+		Worlds    []string
+		WantFirst string
+		WantPlain int
+		WantNotes []string
+		WantCalls int
+		Want      error
+	}{{ // Test 0: Plain lines that win go first with a note. All 36 calls are counted.
+		Replies:   testScript(map[string][]testReply{"gate/": pass, "judge/*": lead(patch, release)}),
+		WantFirst: plainName, WantPlain: 2, WantNotes: []string{plainNote}, WantCalls: 36,
+	}, { // Test 1: The judges split, and the tie goes to the plain line.
+		Replies: testScript(map[string][]testReply{
+			"gate/": pass, "judge/1": lead(patch, "world1"), "judge/2": lead("world1", patch),
+		}),
+		WantFirst: plainName, WantPlain: 2, WantNotes: []string{plainNote}, WantCalls: 36,
+	}, { // Test 2: A comparison both judges put first leads, with no note.
+		Replies:   testScript(map[string][]testReply{"gate/": pass, "judge/*": lead("world1", patch)}),
+		WantFirst: "world1", WantPlain: 2, WantCalls: 36,
+	}, { // Test 3: No comparison passes, and that is a result and not an error.
+		Replies: testScript(map[string][]testReply{
+			"gate/": pass, "gate/*": says(testFailed()), "judge/*": lead(patch, release),
+		}),
+		WantFirst: plainName, WantPlain: 2, WantCalls: 52,
+		WantNotes: []string{"only 2 drafts passed the check, so there are fewer to show", plainNote},
+	}, { // Test 4: A scout that fails leaves the plain lines.
+		Replies: testScript(map[string][]testReply{
+			"gate/": pass, "scout": fail, "judge/*": lead(patch, release),
+		}),
+		WantFirst: plainName, WantPlain: 2, WantCalls: 15,
+		WantNotes: []string{
+			"round 1 of images failed: model call: scout step: test model failure",
+			"only 2 drafts passed the check, so there are fewer to show", plainNote,
+		},
+	}, { // Test 5: Plain lines that fail leave the comparisons and a note.
+		Replies:   testScript(map[string][]testReply{"plain": fail}),
+		WantFirst: "world1", WantCalls: 32,
+		WantNotes: []string{"the plain lines failed: model call: plain step: test model failure"},
+	}, { // Test 6: A line that cannot be heard gets no verdict, so nothing is offered.
+		Replies: testScript(map[string][]testReply{"hear": fail}), WantCalls: 17, Want: ErrModelCall,
+	}, { // Test 7: A world the speaker asked for still shows when the judges put it last.
+		Replies: testScript(map[string][]testReply{
+			"gate/": pass, "judge/*": lead(patch, release, "world1", "world2", "world3", "world4", "world5"),
+		}),
+		Worlds: []string{"world6"}, WantFirst: plainName, WantPlain: 2,
+		WantNotes: []string{plainNote}, WantCalls: 36,
+	}}
+	for testNum, test := range tests {
+		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
+			t.Parallel()
+			model := newTestModel(test.Replies)
+			res, err := New(model).Run(context.Background(), Input{Summary: testSummary, Worlds: test.Worlds})
+			if !errors.Is(err, test.Want) {
+				t.Fatalf("got error %v, want %v", err, test.Want)
+			}
+			if diff := cmp.Diff(test.WantCalls, len(model.requests)); diff != "" {
+				t.Errorf("calls mismatch (-want +got):\n%s", diff)
+			}
+			if err != nil {
+				return
+			}
+			var names []string
+			plain := 0
+			for _, f := range res.Finalists {
+				names = append(names, f.Candidate.Name())
+				if f.Candidate.Plain() {
+					plain++
+				}
+			}
+			if len(names) == 0 || names[0] != test.WantFirst || plain != test.WantPlain {
+				t.Errorf("got %v, want %q first and %d plain", names, test.WantFirst, test.WantPlain)
+			}
+			for _, w := range test.Worlds {
+				if !slices.Contains(names, w) {
+					t.Errorf("got %v, want %q among them", names, w)
+				}
+			}
+			if diff := cmp.Diff(test.WantNotes, res.Notes, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("notes mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
 }
 
 // TestNewWithConfig checks that unset settings take their defaults and set ones stay.
@@ -379,9 +502,11 @@ func TestRun(t *testing.T) {
 		WantFirstNote string
 		WantPrompts   map[string]string
 		WantJudged    int
-		WantCalls     int
-		WantErrText   string
-		Want          error
+		// WantCalls leaves out the calls that TestRunPlain counts: writing and gating the plain
+		// lines, and hearing each line cold.
+		WantCalls   int
+		WantErrText string
+		Want        error
 	}{{ // Test 0: A clean run makes 22 calls and offers three sharpened comparisons.
 		Replies:       testScript(nil),
 		WantFinalists: sharp3,
@@ -432,7 +557,7 @@ func TestRun(t *testing.T) {
 			"2 world3 failed", "2 world4 failed", "2 world5 failed", "2 world6 failed",
 		},
 		WantCalls:   27,
-		WantErrText: "closest was world1: talks down: " + testProblem,
+		WantErrText: "closest was said plainly: talks down: " + testProblem,
 		Want:        ErrNoFit,
 	}, { // Test 4: One judge call fails, and the other decides.
 		Replies:       testScript(map[string][]testReply{"judge/2": fail}),
@@ -544,13 +669,14 @@ func TestRun(t *testing.T) {
 			"1 world5 failed", "1 world6 failed",
 		},
 		WantNotes: []string{
-			"the second round of images failed: model call: scout step: test model failure",
+			"round 2 of images failed: model call: scout step: test model failure",
 			"only 2 drafts passed the check, so there are fewer to show",
 		},
 		WantJudged: 2,
 		WantCalls:  21,
-	}, { // Test 18: Every draft failing ends the run.
-		Replies: testScript(map[string][]testReply{"draft/*": fail}), WantCalls: 8,
+	}, { // Test 18: Every draft failing ends the run when there are no plain lines either.
+		Replies: testScript(map[string][]testReply{"draft/*": fail, "plain": fail}), WantCalls: 8,
+		WantNotes:   []string{"the plain lines failed: model call: plain step: test model failure"},
 		WantErrText: "every draft in round 1 failed: world1: model call", Want: ErrModelCall,
 	}, { // Test 19: A draft that opens like a lesson twice is skipped, and so is a failed gate.
 		Replies: testScript(map[string][]testReply{
@@ -585,7 +711,7 @@ func TestRun(t *testing.T) {
 			if diff := cmp.Diff(test.WantFinalists, finalistLines(res.Finalists), empty); diff != "" {
 				t.Errorf("finalists mismatch (-want +got):\n%s", diff)
 			}
-			if diff := cmp.Diff(test.WantChecked, checkedLines(res.Checked), empty); diff != "" {
+			if diff := cmp.Diff(test.WantChecked, comparedLines(res.Checked), empty); diff != "" {
 				t.Errorf("checked mismatch (-want +got):\n%s", diff)
 			}
 			if diff := cmp.Diff(test.WantNotes, res.Notes, empty); diff != "" {
@@ -606,7 +732,13 @@ func TestRun(t *testing.T) {
 			if diff := cmp.Diff(test.WantJudged, len(res.Judged)); diff != "" {
 				t.Errorf("judged mismatch (-want +got):\n%s", diff)
 			}
-			if diff := cmp.Diff(test.WantCalls, len(model.requests)); diff != "" {
+			calls := 0
+			for _, req := range model.requests {
+				if key := testKey(req); key != "plain" && key != "hear" && key != "gate/" {
+					calls++
+				}
+			}
+			if diff := cmp.Diff(test.WantCalls, calls); diff != "" {
 				t.Errorf("calls mismatch (-want +got):\n%s", diff)
 			}
 			for key, want := range test.WantPrompts {
@@ -701,14 +833,14 @@ func TestRunJudged(t *testing.T) {
 	}
 	want := []Judged{{
 		Order: []Place{
-			{Label: "A", World: "world1", Draft: 0}, {Label: "B", World: "world2", Draft: 1},
-			{Label: "C", World: "world3", Draft: 2},
+			{Label: "A", World: "world1", Draft: 2}, {Label: "B", World: "world2", Draft: 3},
+			{Label: "C", World: "world3", Draft: 4},
 		},
 		Note: "it lands harder",
 	}, {
 		Order: []Place{
-			{Label: "D", World: "world3", Draft: 2}, {Label: "F", World: "world1", Draft: 0},
-			{Label: "E", World: "world2", Draft: 1},
+			{Label: "D", World: "world3", Draft: 4}, {Label: "F", World: "world1", Draft: 2},
+			{Label: "E", World: "world2", Draft: 3},
 		},
 		Note: "it lands harder",
 	}}
@@ -727,7 +859,8 @@ func TestRunEvents(t *testing.T) {
 		Replies: testScript(nil),
 		WantCounts: map[string]int{
 			"skeleton started": 1, "skeleton done": 1, "scout started": 1, "scout done": 1,
-			"draft started": 6, "draft done": 6, "gate started": 6, "gate kept": 6,
+			"draft started": 6, "draft done": 6, "gate started": 8, "gate kept": 6, "gate dropped": 2,
+			"plain started": 1, "plain done": 1, "hear started": 11, "hear done": 11,
 			"judge started": 2, "judge done": 2, "sharpen started": 3, "sharpen done": 3,
 			"recheck started": 3, "recheck kept": 3,
 		},
@@ -740,7 +873,8 @@ func TestRunEvents(t *testing.T) {
 		WantCounts: map[string]int{
 			"skeleton started": 1, "skeleton done": 1, "scout started": 1, "scout done": 1,
 			"draft started": 6, "draft done": 5, "draft failed": 1,
-			"gate started": 5, "gate kept": 3, "gate dropped": 1, "gate failed": 1,
+			"plain started": 1, "plain done": 1, "hear started": 9, "hear done": 9,
+			"gate started": 7, "gate kept": 3, "gate dropped": 3, "gate failed": 1,
 			"judge started": 2, "judge done": 1, "judge failed": 1,
 			"sharpen started": 3, "sharpen done": 2, "sharpen failed": 1,
 			"recheck started": 2, "recheck kept": 1, "recheck dropped": 1,
@@ -786,6 +920,7 @@ func TestRunRequests(t *testing.T) {
 	}
 	schemas := map[Step]any{
 		StepSkeleton: Skeleton{}, StepScout: Scouted{}, StepDraft: Candidate{}, StepGate: Verdict{},
+		StepPlain: PlainLines{}, StepHear: Hearing{},
 		StepJudge: Ranking{}, StepSharpen: Candidate{}, StepRecheck: Verdict{},
 	}
 	tests := []struct {
@@ -807,7 +942,11 @@ func TestRunRequests(t *testing.T) {
 			seen := map[Step]bool{}
 			for _, req := range model.requests {
 				seen[req.Step] = true
-				if req.System != system {
+				wantSystem := system
+				if req.Step == StepHear {
+					wantSystem = ""
+				}
+				if req.System != wantSystem {
 					t.Errorf("%s request has another system prompt", req.Step)
 				}
 				if diff := cmp.Diff(string(schema.For(schemas[req.Step])), string(req.Schema)); diff != "" {
@@ -817,7 +956,14 @@ func TestRunRequests(t *testing.T) {
 					"<summary>\n" + testSummary + "\n</summary>",
 					"<audience>\n" + test.WantAudience + "\n</audience>",
 				}
-				if req.Step != StepSkeleton {
+				if req.Step == StepHear {
+					wants = wants[1:]
+					for _, leak := range []string{testSummary, "<skeleton>", testSkeleton().Turn, testSkeleton().Act} {
+						if strings.Contains(req.Prompt, leak) {
+							t.Errorf("hear prompt leaks %q", leak)
+						}
+					}
+				} else if req.Step != StepSkeleton {
 					wants = append(wants, testSkeleton().Turn)
 				}
 				for _, want := range wants {
@@ -837,7 +983,7 @@ func TestRunRequests(t *testing.T) {
 func TestRunCanceled(t *testing.T) {
 	t.Parallel()
 	for testNum, key := range []string{
-		"skeleton", "scout", "draft/world3", "gate/world3", "judge/2", "sharpen/world2",
+		"skeleton", "plain", "scout", "draft/world3", "hear", "gate/world3", "judge/2", "sharpen/world2",
 		"recheck/world2",
 	} {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
@@ -876,8 +1022,8 @@ func TestRunWorkers(t *testing.T) {
 	}
 }
 
-// TestSkeletonAndGate checks that the two steps that can run on their own make one call each,
-// and that both reject an empty summary.
+// TestSkeletonAndGate checks that the skeleton runs on its own in one call and the gate in two,
+// the first to hear the line, and that both reject an empty summary.
 func TestSkeletonAndGate(t *testing.T) {
 	t.Parallel()
 	ctx, in := context.Background(), Input{Summary: testSummary}
@@ -890,14 +1036,17 @@ func TestSkeletonAndGate(t *testing.T) {
 	if diff := cmp.Diff(testSkeleton(), sk); diff != "" {
 		t.Errorf("skeleton mismatch (-want +got):\n%s", diff)
 	}
-	v, err := eng.Gate(ctx, in, sk, testCandidate("sea"))
+	got, err := eng.Gate(ctx, in, sk, testCandidate("sea"))
 	if err != nil {
 		t.Fatalf("gate: %v", err)
 	}
-	if diff := cmp.Diff(testFailed(), v, cmpopts.EquateEmpty()); diff != "" {
+	if diff := cmp.Diff(testFailed(), got.Verdict, cmpopts.EquateEmpty()); diff != "" {
 		t.Errorf("verdict mismatch (-want +got):\n%s", diff)
 	}
-	if diff := cmp.Diff(2, len(model.requests)); diff != "" {
+	if diff := cmp.Diff(testHearing(), got.Hearing); diff != "" {
+		t.Errorf("hearing mismatch (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(3, len(model.requests)); diff != "" {
 		t.Errorf("calls mismatch (-want +got):\n%s", diff)
 	}
 	if _, err := eng.Skeleton(ctx, Input{Summary: " "}); !errors.Is(err, ErrNoSummary) {

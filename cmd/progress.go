@@ -73,7 +73,7 @@ func progressFunc(w io.Writer, d display, logger *zap.Logger) progress {
 		return progress{report: p.print, finish: p.finish}
 	}
 	report := func(ev engine.Event) {
-		item := ev.Step == engine.StepDraft || ev.Step == engine.StepGate
+		item := ev.Step == engine.StepDraft || ev.Step == engine.StepHear || ev.Step == engine.StepGate
 		if !item || ev.Status != engine.StatusFailed {
 			return
 		}
@@ -305,7 +305,9 @@ func (p *progressPrinter) failLines(ev engine.Event) []string {
 		return bad("image search failed")
 	case engine.StepDraft:
 		return bad("draft failed")
-	case engine.StepGate:
+	case engine.StepPlain:
+		return warn("plain lines failed")
+	case engine.StepHear, engine.StepGate:
 		return warn("check failed")
 	case engine.StepJudge:
 		return warn("ranking failed")
@@ -406,6 +408,10 @@ func (p *progressPrinter) liveLabel() (string, time.Time) {
 			parts = append(parts, "looking for images")
 		case engine.StepDraft:
 			parts = append(parts, "drafting "+names)
+		case engine.StepPlain:
+			parts = append(parts, "saying it plainly")
+		case engine.StepHear:
+			parts = append(parts, "hearing "+names+" cold")
 		case engine.StepGate:
 			parts = append(parts, "checking "+names)
 		case engine.StepJudge:

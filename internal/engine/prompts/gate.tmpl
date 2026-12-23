@@ -1,4 +1,4 @@
-Decide whether this comparison is safe to say in the room. You are not scoring how good it is.
+Decide whether this line is safe to say in the room. You are not scoring how good it is.
 Another step does that.
 
 <summary>
@@ -12,6 +12,13 @@ Another step does that.
 {{template "skeletonBlock" .Skeleton}}
 
 {{template "analogyBlock" .Candidate}}
+
+Someone who knew nothing about the situation heard only the one-liner. This is what they took from
+it:
+<heard>
+What it is about: {{.Hearing.About}}
+What the people are doing wrong: {{.Hearing.Wrong}}
+</heard>
 
 First be the listener. You know the situation only as well as this audience does, you hear the
 one-liner once, and you do not see the mappings. Write the conclusion you would reach in the next
@@ -37,8 +44,12 @@ List each of these that is true:
   weigh the loss in the image against the real one. When the line is about a way of thinking, an
   everyday image is fine, because the listener still has the real loss in mind. This is true when
   the line is about the danger or the loss itself, and the image makes it sound minor.
-- same_problem: it is the real trouble moved to a new place, a repair for a repair or a budget for
-  a budget, so the listener sees nothing new.
+- drifts: the person in the heard tag named a different problem from the real one, or could not
+  name one. Go by what they said, not by what you know. Their words do not have to match the
+  summary's, and missing details do not count, as long as it is the same trouble.
+- wrong_act: the people in the picture do something different from what the real people do, or do it
+  for a different reason. Compare the act in the picture with the act in the skeleton. It is true
+  even when the objects match neatly.
 - talks_down: it sounds like a lesson for a beginner, explains itself, tells the listener something
   everyone knows, or makes the person being asked look like a fool.
 - needs_setup: this audience would not have the scene in their hands already, or it depends on
@@ -48,6 +59,9 @@ List each of these that is true:
   line says about the object. If that part is fresh, this is not true.
 - wrong_room: it uses a real tragedy, a group of people, someone's body or illness, or an intimate
   matter in a way that could hurt someone in this audience or cost the speaker their respect.
+
+Some lines have no picture and say the real thing straight. For those, wrong_act and easy_out are not
+true, and the rest are judged the same way.
 
 Higher stakes than the real ones are fine when the gap is the point. They fail as false_belief
 when they accuse someone of something worse than what they did.

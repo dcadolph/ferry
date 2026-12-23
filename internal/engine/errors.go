@@ -8,8 +8,8 @@ var (
 	// ErrBadReply means a model reply could not be decoded or used, even after one corrective
 	// retry.
 	ErrBadReply = errors.New("bad model reply")
-	// ErrNoFit means no drafted analogy held up when it was checked.
-	ErrNoFit = errors.New("no analogy fit")
+	// ErrNoFit means no line held up when it was checked, plain or not.
+	ErrNoFit = errors.New("no line held up")
 	// ErrModelCall means a call to the model failed.
 	ErrModelCall = errors.New("model call")
 	// ErrRender means a prompt template could not be rendered.

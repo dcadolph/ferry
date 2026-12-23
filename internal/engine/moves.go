@@ -55,8 +55,10 @@ const (
 	FailEasyOut Fail = "easy_out"
 	// FailShrinksStakes means the loss in the image is smaller than the real one.
 	FailShrinksStakes Fail = "shrinks_stakes"
-	// FailSameProblem means the image is the real trouble moved to a new place.
-	FailSameProblem Fail = "same_problem"
+	// FailDrifts means someone who hears only the one-liner cannot say what the problem is.
+	FailDrifts Fail = "drifts"
+	// FailWrongAct means the people in the picture do something else, or for another reason.
+	FailWrongAct Fail = "wrong_act"
 	// FailTalksDown means it sounds like a lesson or makes the listener look like a fool.
 	FailTalksDown Fail = "talks_down"
 	// FailNeedsSetup means the audience would not already have the scene in mind.
@@ -71,7 +73,7 @@ const (
 func (Fail) Enum() []string {
 	return []string{
 		string(FailWrongEnding), string(FailFalseBelief), string(FailEasyOut),
-		string(FailShrinksStakes), string(FailSameProblem), string(FailTalksDown),
+		string(FailShrinksStakes), string(FailDrifts), string(FailWrongAct), string(FailTalksDown),
 		string(FailNeedsSetup), string(FailBorrowed), string(FailWrongRoom),
 	}
 }

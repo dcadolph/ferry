@@ -9,12 +9,14 @@ import (
 // Step names one stage of the engine.
 type Step string
 
-// Steps of the engine, in the order they run. StepRecheck is the gate step run once more, on a
-// sharpened comparison.
+// Steps of the engine, in the order they run. StepPlain and StepScout run at the same time.
+// StepRecheck is the gate step run once more, on a sharpened line, after StepHear has heard it.
 const (
 	StepSkeleton Step = "skeleton"
+	StepPlain    Step = "plain"
 	StepScout    Step = "scout"
 	StepDraft    Step = "draft"
+	StepHear     Step = "hear"
 	StepGate     Step = "gate"
 	StepJudge    Step = "judge"
 	StepSharpen  Step = "sharpen"
@@ -24,7 +26,8 @@ const (
 // Steps returns every step, in the order they run.
 func Steps() []Step {
 	return []Step{
-		StepSkeleton, StepScout, StepDraft, StepGate, StepJudge, StepSharpen, StepRecheck,
+		StepSkeleton, StepPlain, StepScout, StepDraft, StepHear, StepGate, StepJudge, StepSharpen,
+		StepRecheck,
 	}
 }
 
@@ -74,6 +77,10 @@ type Skeleton struct {
 	Point string `json:"point" desc:"The one idea the speaker wants to land."`
 	// Belief is what the listener believes now that makes the wrong choice feel fine.
 	Belief string `json:"belief" desc:"What the listener believes that makes the wrong choice feel fine."`
+	// Act is what people here actually do, with the reason it feels fine.
+	Act string `json:"act" desc:"What people here do and why it feels fine. A verb phrase, never a noun."`
+	// Undoes is what doing that quietly takes away.
+	Undoes string `json:"undoes" desc:"What doing that quietly takes away. One sentence."`
 	// Turn is the one thing that, once seen, makes the belief fall apart.
 	Turn string `json:"turn" desc:"The one thing that, once seen, breaks that belief. One sentence."`
 	// Stakes is what is really lost, and whether it can be got back.
@@ -112,10 +119,35 @@ type Scouted struct {
 	Keep []int `json:"keep" desc:"Positions of the six strongest images, counting from 1."`
 }
 
-// Candidate is one comparison drawn from a single image. The model writes the fields of a reply
-// in the order they are declared, so the lines to say come before the parts drawn from them.
+// PlainLine is one line that says the real thing straight, with no picture.
+type PlainLine struct {
+	// OneLiner is the line in one or two sentences that work alone.
+	OneLiner string `json:"one_liner" desc:"One or two sentences, 30 words at most, that work alone."`
+	// Spoken is the version for a speaker with a moment longer.
+	Spoken string `json:"spoken" desc:"One to three sentences, 60 words at most."`
+	// BreaksDown is where a sharp listener would push first, and what to say back.
+	BreaksDown string `json:"breaks_down" desc:"Where a sharp listener would push, and the answer."`
+}
+
+// candidate returns p as a Candidate with no world, move, or mappings.
+func (p PlainLine) candidate() Candidate {
+	return Candidate{OneLiner: p.OneLiner, Spoken: p.Spoken, BreaksDown: p.BreaksDown}
+}
+
+// PlainLines is the reply of the plain step.
+type PlainLines struct {
+	// Lines holds the lines, each leading with something different.
+	Lines []PlainLine `json:"lines" desc:"Two lines that lead with different things."`
+}
+
+// plainName stands in for the world of a plain line wherever a line is named.
+const plainName = "said plainly"
+
+// Candidate is one line to say: a comparison drawn from a single image, or a plain line, which
+// has no world, move, or mappings. The model writes the fields of a reply in the order they are
+// declared, so the lines to say come before the parts drawn from them.
 type Candidate struct {
-	// World is the part of life the comparison draws from.
+	// World is the part of life the comparison draws from. It is empty for a plain line.
 	World string `json:"world" desc:"The part of life the comparison draws from."`
 	// Move is what the comparison does to the listener.
 	Move Move `json:"move" desc:"The move the comparison makes."`
@@ -127,6 +159,27 @@ type Candidate struct {
 	Mappings []Mapping `json:"mappings" desc:"Two to four pairs: what stands for what."`
 	// BreaksDown is where a sharp listener would push first, and what to say back.
 	BreaksDown string `json:"breaks_down" desc:"Where a sharp listener would push, and the answer."`
+}
+
+// Plain reports whether c says the real thing straight, with no picture.
+func (c Candidate) Plain() bool {
+	return c.World == ""
+}
+
+// Name returns the words that tell c from the other lines of a run: its world, or "said plainly".
+func (c Candidate) Name() string {
+	if c.Plain() {
+		return plainName
+	}
+	return c.World
+}
+
+// Hearing is what someone who was told nothing else takes from a one-liner.
+type Hearing struct {
+	// About is what the line is about.
+	About string `json:"about" desc:"What the line is about, or: can't tell."`
+	// Wrong is what the people in the real situation are doing wrong.
+	Wrong string `json:"wrong" desc:"What these people are doing wrong, or: can't tell."`
 }
 
 // Verdict is the gate's decision on one comparison. The model writes the fields of a reply in
@@ -169,10 +222,12 @@ func (v Verdict) Reason() string {
 	}
 }
 
-// Checked pairs a comparison with the gate's verdict on it.
+// Checked pairs a line with what a stranger heard in it and the gate's verdict on it.
 type Checked struct {
-	// Candidate is the comparison.
+	// Candidate is the line.
 	Candidate Candidate `json:"candidate"`
+	// Hearing is what someone heard in the one-liner alone, before the gate ran.
+	Hearing Hearing `json:"hearing"`
 	// Verdict is the gate's decision.
 	Verdict Verdict `json:"verdict"`
 	// Round is the round the comparison came from, starting at 1.
@@ -199,7 +254,7 @@ type Judged struct {
 type Place struct {
 	// Label is the letter this judge call knew the draft by.
 	Label string `json:"label"`
-	// World is the part of life the draft draws from.
+	// World is the part of life the draft draws from, or "said plainly" for a plain line.
 	World string `json:"world"`
 	// Draft is the index of the draft in Result.Checked.
 	Draft int `json:"draft"`
@@ -270,9 +325,10 @@ type Event struct {
 	Step Step
 	// Status says what happened.
 	Status Status
-	// World names the part of life a call works on, when there is one.
+	// World names the line a call works on, when there is one: the part of life it draws from, or
+	// "said plainly" for a plain line.
 	World string
-	// Round is the round, starting at 1, or 0 outside scouting, drafting, and gating.
+	// Round is the round, starting at 1, or 0 outside the steps that find and check lines.
 	Round int
 	// Item tells apart the calls of one step that run at once, starting at 1. It is 0 when the
 	// step makes one call.

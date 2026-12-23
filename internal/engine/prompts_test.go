@@ -12,7 +12,8 @@ func TestRender(t *testing.T) {
 	t.Parallel()
 	summaryTag := "<summary>\n" + testSummary + "\n</summary>"
 	audienceTag := "<audience>\nthe board\n</audience>"
-	skeletonTail := "Belief: patching is free\nTurn: the patches are what is breaking it\n" +
+	skeletonTail := "Belief: patching is free\nAct: " + testSkeleton().Act +
+		"\nWhat the act undoes: " + testSkeleton().Undoes + "\nTurn: the patches are what is breaking it\n" +
 		"Stakes: a release that cannot be got back\nMoves: trap, small_ask\n" +
 		"Causal chain:\n1. the pipeline breaks\n2. the team patches it\n" +
 		"3. the patches pile up\n</skeleton>"
@@ -24,6 +25,7 @@ func TestRender(t *testing.T) {
 		Entries:   []entry{{Label: "A", OneLiner: "One.", Spoken: "One, longer."}, {Label: "B"}},
 		Candidate: testCandidate("sea"),
 		Verdict:   testPass(),
+		Hearing:   testHearing(),
 	}
 	later := full
 	later.Preferred = []string{"boats", "trains"}
@@ -72,6 +74,8 @@ func TestRender(t *testing.T) {
 			"<analogy>\n<world>sea</world>\nOne-liner: The sea gate is open.\n" +
 				"Spoken: The sea gate is open. The dog has already noticed.\n",
 			"- the gate stands for the pipeline\n",
+			"<heard>\nWhat it is about: a pipeline that keeps breaking\n" +
+				"What the people are doing wrong: they patch it by hand\n</heard>",
 		},
 	}, { // Test 6: The judge prompt holds the turn and every entry under its letter.
 		Name: "judge.tmpl",
@@ -90,6 +94,17 @@ func TestRender(t *testing.T) {
 		},
 	}, { // Test 8: With no suggestion, sharpen does not mention one.
 		Name: "sharpen.tmpl", Data: noFix, WantLacks: []string{"A suggestion"},
+	}, { // Test 9: The hear prompt holds the audience and the one-liner, whatever else it is given.
+		Name: "hear.tmpl", Data: full,
+		WantHas:   []string{audienceTag, "<said>\nThe sea gate is open.\n</said>"},
+		WantLacks: []string{"<summary>", testSummary, "<skeleton>", testSkeleton().Turn, "already noticed"},
+	}, { // Test 10: The plain prompt holds the skeleton and no image.
+		Name: "plain.tmpl", Data: full,
+		WantHas: []string{summaryTag, audienceTag, skeletonTail}, WantLacks: []string{"<image>"},
+	}, { // Test 11: A plain line shows no world and no mappings.
+		Name: "gate.tmpl", Data: promptData{Candidate: testPlain().Lines[0].candidate()},
+		WantHas:   []string{"<analogy>\nOne-liner: The patch is"},
+		WantLacks: []string{"<world>", "Mappings:"},
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {

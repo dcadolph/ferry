@@ -33,6 +33,10 @@ func TestReplySchemas(t *testing.T) {
 		In: Scouted{}, WantObjects: 2,
 	}, { // Test 4: The judge reply.
 		In: Ranking{}, WantObjects: 1,
+	}, { // Test 5: The plain reply and its lines.
+		In: PlainLines{}, WantObjects: 2,
+	}, { // Test 6: The hear reply.
+		In: Hearing{}, WantObjects: 1,
 	}}
 	rejected := []string{"minimum", "maximum", "minLength", "maxLength", "$ref"}
 	for testNum, test := range tests {
@@ -109,7 +113,7 @@ func TestReplySchemaOrder(t *testing.T) {
 		In: Skeleton{},
 		WantOrder: []string{
 			"players", "constraint", "tradeoff", "cost_of_inaction", "decision", "point",
-			"belief", "turn", "stakes", "moves", "causal_chain",
+			"belief", "act", "undoes", "turn", "stakes", "moves", "causal_chain",
 		},
 	}, { // Test 1: A draft writes its lines before the parts drawn from them.
 		In:        Candidate{},

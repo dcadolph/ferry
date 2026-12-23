@@ -14,7 +14,8 @@ const attempts = 2
 
 // send renders the prompt for step with data, sends it, and decodes the reply into out, which
 // must be a pointer to the step's reply type. It returns a problem, in words the model can act
-// on, when the reply does not decode, and an error when the call itself fails.
+// on, when the reply does not decode, and an error when the call itself fails. The hear step gets
+// no system prompt, because whoever hears a line cold is told nothing else.
 func (r *run) send(ctx context.Context, step Step, data promptData, out any) (string, error) {
 	prompt, err := render(templateFor(step), data)
 	if err != nil {
@@ -23,7 +24,11 @@ func (r *run) send(ctx context.Context, step Step, data promptData, out any) (st
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return "", fmt.Errorf("%s step: %w", step, ctxErr)
 	}
-	req := Request{Step: step, System: r.system, Prompt: prompt, Schema: schema.For(out)}
+	system := r.system
+	if step == StepHear {
+		system = ""
+	}
+	req := Request{Step: step, System: system, Prompt: prompt, Schema: schema.For(out)}
 	reply, err := r.e.completer.Complete(ctx, req)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {

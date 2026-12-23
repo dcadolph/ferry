@@ -88,22 +88,22 @@ func TestNoFit(t *testing.T) {
 	two := Verdict{
 		Conclusion: "c", Fails: []Fail{FailTalksDown, FailEasyOut}, Problems: []string{"a lesson"},
 	}
-	one := Verdict{Conclusion: "c", Fails: []Fail{FailSameProblem}}
+	one := Verdict{Conclusion: "c", Fails: []Fail{FailDrifts}}
 	unchecked := Checked{Verdict: Verdict{Problems: []string{"no verdict: boom"}}}
 	tests := []struct {
 		In          []Checked
 		WantMessage string
 	}{{ // Test 0: No verdict at all.
-		In: []Checked{unchecked}, WantMessage: "no analogy fit: no check returned a verdict",
+		In: []Checked{unchecked}, WantMessage: "no line held up: no check returned a verdict",
 	}, { // Test 1: The draft with the fewest failures is named.
 		In: []Checked{
 			unchecked, {Candidate: Candidate{World: "sea"}, Verdict: two},
 			{Candidate: Candidate{World: "crime"}, Verdict: one},
 		},
-		WantMessage: "no analogy fit: closest was crime: same problem",
+		WantMessage: "no line held up: closest was crime: drifts",
 	}, { // Test 2: The reason carries every failure and the first problem.
 		In:          []Checked{{Candidate: Candidate{World: "sea"}, Verdict: two}},
-		WantMessage: "no analogy fit: closest was sea: talks down, easy out: a lesson",
+		WantMessage: "no line held up: closest was sea: talks down, easy out: a lesson",
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {

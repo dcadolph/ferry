@@ -16,6 +16,9 @@ import (
 	"github.com/dcadolph/ferry/internal/logutil"
 )
 
+// plainLine is the plain line the mock writes, which its gate always stops.
+const plainLine = "We restart it."
+
 // testCall is one request the mock model got, with the model it was meant for.
 type testCall struct {
 	// Model is the model the client options chose for the step.
@@ -27,7 +30,7 @@ type testCall struct {
 // testClaude is a mock of Claude. It answers every step from a script, logs each call the way
 // the real client does, and records what it was asked. It is safe for concurrent use.
 type testClaude struct {
-	// Gate answers the gate and the recheck. Nil passes everything.
+	// Gate answers the gate and the recheck, except for the plain lines. Nil passes everything.
 	Gate func(prompt string) engine.Verdict
 	// Judge picks the one-liner that wins a ranking. Nil ranks drafts in the order written.
 	Judge func(prompt string) string
@@ -72,8 +75,18 @@ func (m *testClaude) Calls() []testCall {
 // reply returns the scripted reply to req.
 func (m *testClaude) reply(model string, req engine.Request) (string, error) {
 	switch req.Step {
-	case "plain":
+	case engine.StepPlain:
+		if req.Schema != nil {
+			line := func(s string) engine.PlainLine {
+				return engine.PlainLine{OneLiner: s, Spoken: s, BreaksDown: "It is cheap."}
+			}
+			return testJSON(engine.PlainLines{Lines: []engine.PlainLine{
+				line(plainLine), {OneLiner: "It leaks.", Spoken: plainLine, BreaksDown: "It is cheap."},
+			}}), nil
+		}
 		return "**\"The plain line from " + model + ".\"**\n", nil
+	case engine.StepHear:
+		return testJSON(engine.Hearing{About: "a leak", Wrong: "they wait"}), nil
 	case "taught":
 		return testJSON(taughtReply{Line: "The taught line."}), nil
 	case engine.StepSkeleton:
@@ -81,6 +94,7 @@ func (m *testClaude) reply(model string, req engine.Request) (string, error) {
 			Players:    []engine.Player{{Name: "the team", Role: "restarts it"}},
 			Constraint: "no time", Tradeoff: "speed for safety", CostOfInaction: "it breaks",
 			Decision: "fix it", Point: "fix it now", Belief: "the restart is free",
+			Act: "restart it, because it works", Undoes: "nobody looks for the leak",
 			Turn: "the restart is the cost", Stakes: "a night of orders",
 			Moves: []engine.Move{engine.MoveTrap}, Chain: []string{"It leaks.", "It breaks."},
 		}), nil
@@ -100,6 +114,9 @@ func (m *testClaude) reply(model string, req engine.Request) (string, error) {
 		world := testBetween(req.Prompt, "<world>", "</world>")
 		return testJSON(testCandidate("Sharp: "+world+" keeps the bear fed.", world)), nil
 	case engine.StepGate, engine.StepRecheck:
+		if strings.Contains(req.Prompt, "\nSpoken: "+plainLine+"\n") {
+			return testJSON(testFailed(engine.FailDrifts)), nil
+		}
 		if m.Gate != nil {
 			return testJSON(m.Gate(req.Prompt)), nil
 		}

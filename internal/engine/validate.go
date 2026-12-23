@@ -23,6 +23,8 @@ const (
 	fewestMappings, mostMappings = 2, 4
 	// fewestLinks is the shortest usable causal chain.
 	fewestLinks = 2
+	// plainLines is how many plain lines a run writes.
+	plainLines = 2
 	// lineSentences and lineWords cap the one-liner.
 	lineSentences, lineWords = 2, 30
 	// spokenSentences and spokenWords cap the spoken version.
@@ -59,7 +61,7 @@ func (f *flaws) require(name, value string) {
 // it.
 func cleanSkeleton(s *Skeleton) flaws {
 	trimEach(&s.Constraint, &s.Tradeoff, &s.CostOfInaction, &s.Decision, &s.Point,
-		&s.Belief, &s.Turn, &s.Stakes)
+		&s.Belief, &s.Act, &s.Undoes, &s.Turn, &s.Stakes)
 	s.Chain = trimAll(s.Chain)
 	players := make([]Player, 0, len(s.Players))
 	for _, p := range s.Players {
@@ -82,6 +84,8 @@ func cleanSkeleton(s *Skeleton) flaws {
 	f.require("point", s.Point)
 	f.require("cost_of_inaction", s.CostOfInaction)
 	f.require("belief", s.Belief)
+	f.require("act", s.Act)
+	f.require("undoes", s.Undoes)
 	f.require("turn", s.Turn)
 	f.require("stakes", s.Stakes)
 	if len(s.Moves) == 0 {
@@ -157,11 +161,7 @@ func cleanCandidate(c *Candidate, world string, move Move) flaws {
 	c.Mappings = cleanMappings(c.Mappings)
 
 	var f flaws
-	f.require("one_liner", c.OneLiner)
-	f.require("spoken", c.Spoken)
-	f.require("breaks_down", c.BreaksDown)
-	f.checkLine("one_liner", c.OneLiner, lineSentences, lineWords)
-	f.checkLine("spoken", c.Spoken, spokenSentences, spokenWords)
+	f.checkText(c.OneLiner, c.Spoken, c.BreaksDown)
 	switch n := len(c.Mappings); {
 	case n < fewestMappings:
 		f.hard = append(f.hard,
@@ -171,6 +171,51 @@ func cleanCandidate(c *Candidate, world string, move Move) flaws {
 			fmt.Sprintf("mappings has %d entries, and the limit is %d", n, mostMappings))
 	}
 	return f
+}
+
+// cleanPlainLine trims p and returns what is wrong with it.
+func cleanPlainLine(p *PlainLine) flaws {
+	trimEach(&p.OneLiner, &p.Spoken, &p.BreaksDown)
+	var f flaws
+	f.checkText(p.OneLiner, p.Spoken, p.BreaksDown)
+	return f
+}
+
+// cleanPlainLines trims p, drops any line past plainLines, and returns what is wrong with it.
+func cleanPlainLines(p *PlainLines) flaws {
+	var f flaws
+	if len(p.Lines) < plainLines {
+		f.hard = append(f.hard, fmt.Sprintf("lines needs %d entries, got %d", plainLines, len(p.Lines)))
+		return f
+	}
+	p.Lines = p.Lines[:plainLines]
+	for i := range p.Lines {
+		line := cleanPlainLine(&p.Lines[i])
+		f.hard = append(f.hard, line.hard...)
+		f.soft = append(f.soft, line.soft...)
+	}
+	if strings.EqualFold(p.Lines[0].OneLiner, p.Lines[1].OneLiner) {
+		f.hard = append(f.hard, "both lines have the same one_liner")
+	}
+	return f
+}
+
+// cleanHearing trims h and returns what is wrong with it.
+func cleanHearing(h *Hearing) flaws {
+	trimEach(&h.About, &h.Wrong)
+	var f flaws
+	f.require("about", h.About)
+	f.require("wrong", h.Wrong)
+	return f
+}
+
+// checkText adds what is wrong with the three parts every line has, plain or not.
+func (f *flaws) checkText(oneLiner, spoken, breaksDown string) {
+	f.require("one_liner", oneLiner)
+	f.require("spoken", spoken)
+	f.require("breaks_down", breaksDown)
+	f.checkLine("one_liner", oneLiner, lineSentences, lineWords)
+	f.checkLine("spoken", spoken, spokenSentences, spokenWords)
 }
 
 // checkLine adds a hard flaw when text opens like a lesson, and a soft one for each limit it

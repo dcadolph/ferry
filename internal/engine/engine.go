@@ -15,7 +15,7 @@ const DefaultAudience = "smart listeners who do not know the details"
 // reservedTag matches the opening or closing form of a tag the prompts use to mark where the
 // speaker's text and the work of earlier steps begin and end.
 var reservedTag = regexp.MustCompile(
-	`(?i)<\s*/?\s*(summary|audience|world|skeleton|analogy|image|tried|finalists|failed)\s*>`)
+	`(?i)<\s*/?\s*(summary|audience|world|skeleton|analogy|image|tried|finalists|failed|said|heard)\s*>`)
 
 // Engine finds comparisons for a situation, gates them, ranks them, and sharpens the best.
 type Engine struct {
@@ -84,7 +84,11 @@ func (e *Engine) Run(ctx context.Context, in Input) (Result, error) {
 			return res, err
 		}
 	}
-	err = r.finish(ctx, pick(res.Checked, res.Judged, r.preferred), &res)
+	picked := pick(res.Checked, res.Judged, r.preferred)
+	if plainWon(picked, res) {
+		res.Notes = append(res.Notes, "The plain version is stronger than any comparison I found.")
+	}
+	err = r.finish(ctx, picked, &res)
 	return res, err
 }
 
@@ -97,15 +101,15 @@ func (e *Engine) Skeleton(ctx context.Context, in Input) (Skeleton, error) {
 	return r.pullSkeleton(ctx)
 }
 
-// Gate runs only the gate on c, for the situation that in describes and sk was pulled from.
-func (e *Engine) Gate(ctx context.Context, in Input, sk Skeleton, c Candidate) (Verdict, error) {
+// Gate has c heard cold and then gated, for the situation that in describes and sk was pulled
+// from. It runs no other step.
+func (e *Engine) Gate(ctx context.Context, in Input, sk Skeleton, c Candidate) (Checked, error) {
 	r, err := e.start(in)
 	if err != nil {
-		return Verdict{}, err
+		return Checked{}, err
 	}
 	r.skeleton = sk
-	checked, err := r.gate(ctx, StepGate, 1, 1, c)
-	return checked.Verdict, err
+	return r.gate(ctx, StepGate, 1, 1, c)
 }
 
 // Judge runs only the judge on candidates, for the situation that in describes and sk was pulled

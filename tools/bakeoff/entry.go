@@ -29,6 +29,10 @@ const (
 	expectFirst expect = "first"
 )
 
+// retiredSameProblem is a reason the gate no longer gives. Older yardstick lines and saved
+// results still name it.
+const retiredSameProblem engine.Fail = "same_problem"
+
 // group is the set a scored yardstick line belongs to. Each has its own bar.
 type group string
 
@@ -145,7 +149,7 @@ func (e *entry) setExpect(value string) error {
 	case expectFail:
 		for _, name := range strings.Split(rest, ",") {
 			f := engine.Fail(strings.TrimSpace(name))
-			if !slices.Contains(f.Enum(), string(f)) {
+			if f != retiredSameProblem && !slices.Contains(f.Enum(), string(f)) {
 				return fmt.Errorf("unknown reason %q", f)
 			}
 			e.Reasons = append(e.Reasons, f)

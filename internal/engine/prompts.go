@@ -40,6 +40,8 @@ type promptData struct {
 	Entries []entry
 	// Candidate is the comparison being gated or sharpened.
 	Candidate Candidate
+	// Hearing is what someone heard in the one-liner being gated.
+	Hearing Hearing
 	// Verdict is the gate's decision on the comparison being sharpened.
 	Verdict Verdict
 	// Problem says what was wrong with the last reply when a request is retried.

@@ -87,7 +87,7 @@ func TestReport(t *testing.T) {
 		In: &QuietExitError{Code: codeInterrupted}, WantResult: "", WantCode: 130,
 	}, { // Test 3: No fit prints the engine's message.
 		In:         fmt.Errorf("%w: closest was cars at fit 2", engine.ErrNoFit),
-		WantResult: "ferry: no analogy fit: closest was cars at fit 2\n", WantCode: 3,
+		WantResult: "ferry: no line held up: closest was cars at fit 2\n", WantCode: 3,
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {

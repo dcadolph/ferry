@@ -59,6 +59,8 @@ type tasted struct {
 	Expect expect `json:"expect"`
 	// Group is the set the line counts toward.
 	Group group `json:"group,omitempty"`
+	// Heard holds what someone took from the line alone each time, before the gate ran.
+	Heard []engine.Hearing `json:"heard,omitempty"`
 	// Verdicts holds what the gate said each time.
 	Verdicts []engine.Verdict `json:"verdicts"`
 	// Passes is how many of the verdicts let the line through.
@@ -69,9 +71,16 @@ type tasted struct {
 	RightReason bool `json:"right_reason"`
 }
 
-// taste compares verdicts with what e says the gate should do. A famous line may be borrowed.
-func taste(e entry, verdicts []engine.Verdict) tasted {
-	r := tasted{Title: e.Title, Line: e.Line, Expect: e.Expect, Group: e.Group, Verdicts: verdicts}
+// taste compares the verdicts in checks with what e says the gate should do. A famous line may be
+// borrowed.
+func taste(e entry, checks []engine.Checked) tasted {
+	r := tasted{Title: e.Title, Line: e.Line, Expect: e.Expect, Group: e.Group}
+	verdicts := make([]engine.Verdict, len(checks))
+	for i, c := range checks {
+		verdicts[i] = c.Verdict
+		r.Heard = append(r.Heard, c.Hearing)
+	}
+	r.Verdicts = verdicts
 	var right int
 	for _, v := range verdicts {
 		if !slices.ContainsFunc(v.Fails, func(f engine.Fail) bool {
@@ -148,13 +157,13 @@ func runGate(ctx context.Context, w io.Writer, l lab, dir string, entries []entr
 	// job is one verdict to get: the entry and which of its runs this is.
 	type job struct{ entry, run int }
 	var jobs []job
-	verdicts := make([][]engine.Verdict, len(entries))
+	checks := make([][]engine.Checked, len(entries))
 	for i, e := range entries {
 		runs := gateRuns
 		if e.Expect == expectWatch {
 			runs = 1
 		}
-		verdicts[i] = make([]engine.Verdict, runs)
+		checks[i] = make([]engine.Checked, runs)
 		for run := range runs {
 			jobs = append(jobs, job{entry: i, run: run})
 		}
@@ -163,11 +172,11 @@ func runGate(ctx context.Context, w io.Writer, l lab, dir string, entries []entr
 		j := jobs[i]
 		e := entries[j.entry]
 		candidate := engine.Candidate{OneLiner: e.Line, Spoken: e.Line}
-		v, err := eng.Gate(l.charged(ctx, "gate/"+e.Title), e.input(), skeletons[skeletonKey(e)], candidate)
+		checked, err := eng.Gate(l.charged(ctx, "gate/"+e.Title), e.input(), skeletons[skeletonKey(e)], candidate)
 		if err != nil {
 			return fmt.Errorf("%s: %w", e.Title, err)
 		}
-		verdicts[j.entry][j.run] = v
+		checks[j.entry][j.run] = checked
 		return nil
 	})
 	if err != nil {
@@ -175,7 +184,7 @@ func runGate(ctx context.Context, w io.Writer, l lab, dir string, entries []entr
 	}
 	results := make([]tasted, len(entries))
 	for i, e := range entries {
-		results[i] = taste(e, verdicts[i])
+		results[i] = taste(e, checks[i])
 	}
 	path := filepath.Join(dir, "gate-"+now.Format("20060102-150405")+".json")
 	if err := saveJSON(path, results); err != nil {
@@ -287,7 +296,10 @@ func reportLine(w io.Writer, r tasted) {
 	if r.Expect != expectWatch && !r.wrong() && !r.split() && !r.other() {
 		return
 	}
-	for _, v := range r.Verdicts {
+	for i, v := range r.Verdicts {
+		if i < len(r.Heard) {
+			fmt.Fprintf(w, "         heard %q, doing wrong %q\n", r.Heard[i].About, r.Heard[i].Wrong)
+		}
 		names := make([]string, len(v.Fails))
 		for i, f := range v.Fails {
 			names[i] = f.Label()

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -13,14 +14,15 @@ import (
 const (
 	// rounds caps how many times a run scouts.
 	rounds = 2
-	// alphabet holds the labels for judged drafts. Two calls over the most drafts a run can
-	// pass, MaxWorlds in each round, use 24 of them.
+	// alphabet holds the labels for judged drafts. A second round runs only when fewer than
+	// finalists have passed, so the most a run judges is two lines more than MaxWorlds, and two
+	// calls over them use 16 letters.
 	alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 )
 
-// trial is what came of one kept image.
+// trial is what came of one kept image or one plain line.
 type trial struct {
-	// image is the image the draft was written from.
+	// image is the image the draft was written from. It is empty for a plain line.
 	image Image
 	// checked is the draft with its verdict.
 	checked Checked
@@ -56,9 +58,9 @@ func (r *run) pullSkeleton(ctx context.Context) (Skeleton, error) {
 	return sk, nil
 }
 
-// search scouts, drafts, and gates until enough drafts have passed or the rounds run out,
-// adding what it finds to res. A second round that fails is only a note when the first one
-// already has a draft to offer.
+// search writes the plain lines, then scouts, drafts, and gates until enough lines have passed,
+// a scout keeps no image, or the rounds run out, adding what it finds to res. A round that fails
+// is only a note when there is already a line to offer.
 func (r *run) search(ctx context.Context, res *Result) error {
 	var tried []string
 	preferred := r.preferred
@@ -68,17 +70,20 @@ func (r *run) search(ctx context.Context, res *Result) error {
 			if t.drafted {
 				res.Checked = append(res.Checked, t.checked)
 			}
-			tried = append(tried, t.line())
+			if t.image.World != "" {
+				tried = append(tried, t.line())
+			}
 		}
 		passed := len(passing(res.Checked))
 		if err != nil {
 			if ctx.Err() != nil || passed == 0 {
 				return err
 			}
-			res.Notes = append(res.Notes, "the second round of images failed: "+err.Error())
+			res.Notes = append(res.Notes, fmt.Sprintf("round %d of images failed: %v", round, err))
 			return nil
 		}
-		if passed >= finalists {
+		keptNone := len(res.Scouted[len(res.Scouted)-1].Keep) == 0
+		if passed >= finalists || keptNone {
 			return nil
 		}
 		preferred = nil
@@ -86,33 +91,73 @@ func (r *run) search(ctx context.Context, res *Result) error {
 	return nil
 }
 
-// runRound scouts for images, then drafts from each kept one and gates the draft, all at once.
-// It returns what came of each image, in the scout's keep order. It fails when the scout fails
-// or when no image got as far as a verdict.
+// runRound scouts for images, and in the first round writes the plain lines at the same time.
+// Then it drafts from each kept image and gates every line, all at once. It returns what came of
+// each plain line and then of each image, in the scout's keep order. It fails when the scout
+// fails, or when no line got as far as a verdict. Plain lines that could not be written are a
+// note when there are images to draft from.
 func (r *run) runRound(ctx context.Context, round int, preferred, tried []string, res *Result) ([]trial, error) {
-	found, err := r.scout(ctx, round, preferred, tried, res)
-	if err != nil {
-		return nil, err
+	var (
+		plain              []PlainLine
+		found              Scouted
+		plainErr, scoutErr error
+	)
+	finds := []func(){func() { found, scoutErr = r.scout(ctx, round, preferred, tried, res) }}
+	if round == 1 {
+		finds = append(finds, func() { plain, plainErr = r.plain(ctx, round) })
 	}
-	res.Scouted = append(res.Scouted, found)
-	trials := make([]trial, len(found.Keep))
+	each(ctx, len(finds), r.e.cfg.Workers, func(i int) { finds[i]() })
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("scout step: %w", err)
+	}
+	if scoutErr == nil {
+		res.Scouted = append(res.Scouted, found)
+	}
+	if plainErr != nil {
+		res.Notes = append(res.Notes, "the plain lines failed: "+plainErr.Error())
+	}
+	trials := make([]trial, len(plain)+len(found.Keep))
 	each(ctx, len(trials), r.e.cfg.Workers, func(i int) {
-		trials[i] = r.try(ctx, round, i+1, found.Images[found.Keep[i]-1])
+		if i < len(plain) {
+			trials[i] = r.check(ctx, round, i+1, trial{}, plain[i].candidate())
+			return
+		}
+		trials[i] = r.try(ctx, round, i+1, found.Images[found.Keep[i-len(plain)]-1])
 	})
 	if err := ctx.Err(); err != nil {
 		return slices.DeleteFunc(trials, func(t trial) bool { return !t.drafted }),
 			fmt.Errorf("draft step: %w", err)
 	}
+	if scoutErr != nil {
+		return trials, scoutErr
+	}
+	if len(trials) == 0 {
+		return nil, plainErr
+	}
 	var failed []error
 	for _, t := range trials {
 		if t.err != nil {
-			failed = append(failed, fmt.Errorf("%s: %w", t.image.World, t.err))
+			name := cmp.Or(t.image.World, plainName)
+			failed = append(failed, fmt.Errorf("%s: %w", name, t.err))
 		}
 	}
 	if len(failed) == len(trials) {
 		return trials, fmt.Errorf("every draft in round %d failed: %w", round, errors.Join(failed...))
 	}
 	return trials, nil
+}
+
+// plain runs the plain step, which says the real thing straight.
+func (r *run) plain(ctx context.Context, round int) ([]PlainLine, error) {
+	ev := Event{Step: StepPlain, Round: round}
+	r.started(ev)
+	p, _, err := ask(ctx, r, StepPlain, r.data(), cleanPlainLines)
+	if err != nil {
+		r.failed(ev, err)
+		return nil, err
+	}
+	r.done(ev, "")
+	return p.Lines, nil
 }
 
 // scout runs the scout step. A preferred world it never found an image for becomes a note.
@@ -151,20 +196,46 @@ func (r *run) try(ctx context.Context, round, item int, img Image) trial {
 		return t
 	}
 	r.done(ev, "")
+	return r.check(ctx, round, item, t, c)
+}
+
+// check returns t with c as its draft, gated.
+func (r *run) check(ctx context.Context, round, item int, t trial, c Candidate) trial {
 	t.drafted = true
 	t.checked, t.err = r.gate(ctx, StepGate, round, item, c)
 	return t
 }
 
-// gate decides whether c is safe to say. Step is StepGate for a draft and StepRecheck for a
-// sharpened comparison. A call that fails leaves the conclusion empty and names the failure as
-// the only problem.
+// hear asks what someone takes from c's one-liner when it is all they are given. The prompt data
+// holds only that and the audience, so nothing about the situation can leak in.
+func (r *run) hear(ctx context.Context, round, item int, c Candidate) (Hearing, error) {
+	ev := Event{Step: StepHear, World: c.Name(), Round: round, Item: item}
+	r.started(ev)
+	data := promptData{Audience: r.audience, Candidate: Candidate{OneLiner: c.OneLiner}}
+	h, _, err := ask(ctx, r, StepHear, data, cleanHearing)
+	if err != nil {
+		r.failed(ev, err)
+		return Hearing{}, err
+	}
+	r.done(ev, "")
+	return h, nil
+}
+
+// gate has c heard cold and then decides whether it is safe to say. Step is StepGate for a draft
+// and StepRecheck for a sharpened line. A call that fails leaves the conclusion empty and names
+// the failure as the only problem.
 func (r *run) gate(ctx context.Context, step Step, round, item int, c Candidate) (Checked, error) {
 	out := Checked{Candidate: c, Round: round}
-	ev := Event{Step: step, World: c.World, Round: round, Item: item}
+	heard, err := r.hear(ctx, round, item, c)
+	if err != nil {
+		out.Verdict.Problems = []string{"no verdict: " + err.Error()}
+		return out, err
+	}
+	out.Hearing = heard
+	ev := Event{Step: step, World: c.Name(), Round: round, Item: item}
 	r.started(ev)
 	data := r.data()
-	data.Candidate = c
+	data.Candidate, data.Hearing = c, heard
 	v, _, err := ask(ctx, r, step, data, cleanVerdict)
 	if err != nil {
 		out.Verdict.Problems = []string{"no verdict: " + err.Error()}
@@ -230,7 +301,7 @@ func (r *run) judge(ctx context.Context, item, first int, order []int, checked [
 	for i, draft := range order {
 		c := checked[draft].Candidate
 		labels[i] = alphabet[first+i : first+i+1]
-		places[labels[i]] = Place{Label: labels[i], World: c.World, Draft: draft}
+		places[labels[i]] = Place{Label: labels[i], World: c.Name(), Draft: draft}
 		data.Entries = append(data.Entries, entry{Label: labels[i], OneLiner: c.OneLiner, Spoken: c.Spoken})
 	}
 	ranking, _, err := ask(ctx, r, StepJudge, data, func(k *Ranking) flaws {
@@ -269,13 +340,11 @@ func (r *run) finish(ctx context.Context, picked []int, res *Result) error {
 func (r *run) sharpen(ctx context.Context, item int, draft Checked) Finalist {
 	c := draft.Candidate
 	out := Finalist{Candidate: c, Verdict: draft.Verdict}
-	ev := Event{Step: StepSharpen, World: c.World, Item: item}
+	ev := Event{Step: StepSharpen, World: c.Name(), Item: item}
 	r.started(ev)
 	data := r.data()
 	data.Candidate, data.Verdict = c, draft.Verdict
-	sharp, soft, err := ask(ctx, r, StepSharpen, data, func(s *Candidate) flaws {
-		return cleanCandidate(s, c.World, c.Move)
-	})
+	sharp, soft, err := r.reword(ctx, data)
 	if err != nil {
 		r.failed(ev, err)
 		out.Note = "sharpening failed, so this is the draft that passed: " + err.Error()
@@ -302,6 +371,19 @@ func (r *run) sharpen(ctx context.Context, item int, draft Checked) Finalist {
 		out.Candidate, out.Verdict, out.Note = sharp, recheck.Verdict, soft
 	}
 	return out
+}
+
+// reword asks for a stronger wording of data.Candidate, which keeps its world and move. A plain
+// line is asked for without mappings and stays plain.
+func (r *run) reword(ctx context.Context, data promptData) (Candidate, string, error) {
+	c := data.Candidate
+	if c.Plain() {
+		p, soft, err := ask(ctx, r, StepSharpen, data, cleanPlainLine)
+		return p.candidate(), soft, err
+	}
+	return ask(ctx, r, StepSharpen, data, func(s *Candidate) flaws {
+		return cleanCandidate(s, c.World, c.Move)
+	})
 }
 
 // started reports that the call ev describes began.

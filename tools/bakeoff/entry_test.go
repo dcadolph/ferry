@@ -51,7 +51,7 @@ func TestParseEntries(t *testing.T) {
 		In: head + "Expect: fail same_problem, borrowed",
 		WantResult: with(func(e *entry) {
 			e.Expect = expectFail
-			e.Reasons = []engine.Fail{engine.FailSameProblem, engine.FailBorrowed}
+			e.Reasons = []engine.Fail{retiredSameProblem, engine.FailBorrowed}
 		}),
 	}, { // Test 3: A weak line with no reason.
 		In: head + "Expect: fail", Want: ErrEntries,
