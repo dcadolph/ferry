@@ -39,6 +39,8 @@ type options struct {
 	dir string
 	// yardstick is the file of lines whose answer is known.
 	yardstick string
+	// situations is a file of situations to run in place of the built-in ones, or is empty.
+	situations string
 	// limit is the most to spend, in dollars, over every command on the folder.
 	limit float64
 	// oldFerry is the path of a ferry v0.1.1 binary.
@@ -100,7 +102,15 @@ func bakeoff(ctx context.Context, args []string, in io.Reader, w io.Writer, newC
 		}
 		return runGate(ctx, w, l, o.dir, entries, time.Now())
 	}
-	situations, err := parseEntries(situationsText)
+	text := situationsText
+	if o.situations != "" {
+		file, err := os.ReadFile(o.situations)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrStore, err)
+		}
+		text = string(file)
+	}
+	situations, err := parseEntries(text)
 	if err != nil {
 		return err
 	}
@@ -135,6 +145,7 @@ func parseOptions(name string, args []string, w io.Writer) (options, error) {
 	case "run":
 		f.Float64Var(&o.limit, "limit", 0, "Most to spend in dollars, over every command on the folder.")
 		f.StringVar(&o.oldFerry, "old-ferry", "", "Path of a ferry v0.1.1 binary, for source A.")
+		f.StringVar(&o.situations, "situations", "", "File of situations to run in place of the built-in ones.")
 		f.StringVar(&o.only, "only", "", "Numbers of the situations to run, e.g. 1,2,3. Empty runs all.")
 		f.StringVar(&o.sources, "sources", "", "Letters of the sources to run, e.g. B,C. Empty runs all.")
 		f.IntVar(&o.parallel, "parallel", 3, "How many lines to get at once.")

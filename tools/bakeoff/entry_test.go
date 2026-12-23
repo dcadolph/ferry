@@ -80,6 +80,11 @@ func TestParseEntries(t *testing.T) {
 		WantResult: with(func(e *entry) {
 			e.Expect, e.Line, e.Rivals = expectFirst, "A line.", []string{"Two.", "Three."}
 		}),
+	}, { // Test 15: A line with a longer version to say.
+		In: head + "Expect: pass\nLine: A line.\nSpoken: A longer line: this one.",
+		WantResult: with(func(e *entry) {
+			e.Expect, e.Line, e.Spoken = expectPass, "A line.", "A longer line: this one."
+		}),
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {

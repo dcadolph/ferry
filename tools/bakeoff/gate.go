@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -55,6 +56,8 @@ type tasted struct {
 	Title string `json:"title"`
 	// Line is the comparison.
 	Line string `json:"line"`
+	// Spoken is the longer version the gate read, or empty when it read Line twice.
+	Spoken string `json:"spoken,omitempty"`
 	// Expect is what the gate should say.
 	Expect expect `json:"expect"`
 	// Group is the set the line counts toward.
@@ -74,7 +77,7 @@ type tasted struct {
 // taste compares the verdicts in checks with what e says the gate should do. A famous line may be
 // borrowed.
 func taste(e entry, checks []engine.Checked) tasted {
-	r := tasted{Title: e.Title, Line: e.Line, Expect: e.Expect, Group: e.Group}
+	r := tasted{Title: e.Title, Line: e.Line, Spoken: e.Spoken, Expect: e.Expect, Group: e.Group}
 	verdicts := make([]engine.Verdict, len(checks))
 	for i, c := range checks {
 		verdicts[i] = c.Verdict
@@ -171,7 +174,7 @@ func runGate(ctx context.Context, w io.Writer, l lab, dir string, entries []entr
 	err = each(len(jobs), gateWorkers, func(i int) error {
 		j := jobs[i]
 		e := entries[j.entry]
-		candidate := engine.Candidate{OneLiner: e.Line, Spoken: e.Line}
+		candidate := engine.Candidate{OneLiner: e.Line, Spoken: cmp.Or(e.Spoken, e.Line)}
 		checked, err := eng.Gate(l.charged(ctx, "gate/"+e.Title), e.input(), skeletons[skeletonKey(e)], candidate)
 		if err != nil {
 			return fmt.Errorf("%s: %w", e.Title, err)

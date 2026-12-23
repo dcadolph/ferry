@@ -241,3 +241,42 @@ func TestRunGateRefuses(t *testing.T) {
 		})
 	}
 }
+
+// TestRunGateSpoken checks that the gate reads an entry's spoken version, or the line itself when
+// there is none.
+func TestRunGateSpoken(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		Spoken string
+		Want   string
+	}{
+		{Spoken: "The longer way to say it.", Want: "The longer way to say it."}, // Test 0: Its own.
+		{Want: "famous 0 line"}, // Test 1: None.
+	}
+	for testNum, test := range tests {
+		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
+			t.Parallel()
+			m := &testClaude{}
+			l, dir := newTestLab(t, m, 100)
+			entries := testYardstick()[:1]
+			entries[0].Spoken = test.Spoken
+			if err := runGate(t.Context(), &bytes.Buffer{}, l, dir, entries, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			var gates int
+			for _, c := range m.Calls() {
+				if c.Req.Step != engine.StepGate {
+					continue
+				}
+				gates++
+				line, spoken := testBetween(c.Req.Prompt, "One-liner: ", "\n"), testBetween(c.Req.Prompt, "\nSpoken: ", "\n")
+				if line != "famous 0 line" || spoken != test.Want {
+					t.Errorf("got line %q and spoken %q, want spoken %q", line, spoken, test.Want)
+				}
+			}
+			if gates != gateRuns {
+				t.Errorf("got %d gate calls, want %d", gates, gateRuns)
+			}
+		})
+	}
+}

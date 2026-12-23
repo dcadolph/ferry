@@ -80,3 +80,52 @@ func TestBakeoffWhole(t *testing.T) {
 		}
 	}
 }
+
+// TestBakeoffSituations checks that the run takes its situations from a file in place of the
+// built-in ones, and that a file it cannot use costs nothing.
+func TestBakeoffSituations(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		// Text is what the file holds. Empty means there is no file.
+		Text string
+		Only string
+		Want error
+	}{
+		{Text: "## Mine\nAudience: a board\nSituation: It leaks.\n", Only: "1"},                 // Test 0: Used.
+		{Text: "## Mine\nAudience: a board\nSituation: It leaks.\n", Only: "2", Want: ErrUsage}, // Test 1: Past its end.
+		{Text: "## Mine\nAudience: a board\n", Only: "1", Want: ErrEntries},                     // Test 2: Half an entry.
+		{Only: "1", Want: ErrStore}, // Test 3: No file.
+	}
+	for testNum, test := range tests {
+		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
+			t.Parallel()
+			dir, m := t.TempDir(), &testClaude{}
+			file := filepath.Join(dir, "situations.md")
+			if test.Text != "" {
+				if err := os.WriteFile(file, []byte(test.Text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var out bytes.Buffer
+			err := bakeoff(t.Context(), []string{
+				"run", "--dir", dir, "--limit", "100", "--sources", "B", "--situations", file, "--only", test.Only,
+			}, strings.NewReader(""), &out, m.New)
+			if !errors.Is(err, test.Want) {
+				t.Fatalf("got error %v, want %v", err, test.Want)
+			}
+			if test.Want != nil {
+				if len(m.Calls()) != 0 {
+					t.Errorf("got %d calls, want none", len(m.Calls()))
+				}
+				return
+			}
+			var cells []cell
+			if err := loadJSON(filepath.Join(dir, linesFile), &cells); err != nil {
+				t.Fatal(err)
+			}
+			if len(cells) != 1 || cells[0].Situation != "Mine" {
+				t.Errorf("got %+v, want one line for Mine", cells)
+			}
+		})
+	}
+}

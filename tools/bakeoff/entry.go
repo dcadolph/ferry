@@ -56,6 +56,8 @@ type entry struct {
 	Situation string
 	// Line is the comparison to gate. It is empty in the bake-off's situations.
 	Line string
+	// Spoken is the longer version of Line, for the gate. When it is empty, Line serves as both.
+	Spoken string
 	// Rivals lists weaker lines for the same situation. Only a line the judge ranks has any.
 	Rivals []string
 	// Expect is what the gate or the judge should say about Line.
@@ -73,7 +75,7 @@ func (e entry) input() engine.Input {
 
 // parseEntries reads entries from text. A line that starts with "## " opens an entry and names
 // it, and each line under it is "Key: value" with the key Audience, Situation, Expect, Group,
-// Line, or Rival. Rival may repeat. Text above the first entry is ignored. Every entry needs an
+// Line, Spoken, or Rival. Rival may repeat. Text above the first entry is ignored. Every entry needs an
 // audience and a situation.
 func parseEntries(text string) ([]entry, error) {
 	var out []entry
@@ -120,6 +122,8 @@ func (e *entry) set(line string) error {
 		e.Situation = value
 	case "Line":
 		e.Line = value
+	case "Spoken":
+		e.Spoken = value
 	case "Rival":
 		e.Rivals = append(e.Rivals, value)
 	case "Group":
