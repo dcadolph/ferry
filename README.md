@@ -130,7 +130,7 @@ takes nine steps.
    it makes the loss look small or talks down, or if people have heard it before.
 7. **Judge.** Two calls rank the plain lines and the comparisons together, the second in the
    opposite order so no line wins by its place in the list. ferry adds up the ranks. A comparison
-   has to beat a plain line to come before it, and a tie goes to the plain line.
+   comes before a plain line only when both calls put it ahead.
 8. **Sharpen.** It cuts the best three to their strongest wording.
 9. **Recheck.** The sharpened wording is heard and gated again, because a rewrite can break what
    the draft got right. If it does not pass, you get the draft that did, and a note.

@@ -3,6 +3,7 @@ package engine
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -33,6 +34,9 @@ func TestPick(t *testing.T) {
 		testChecked("sea", MoveTrap, "aaaa"), testChecked("crime", MoveTrap, "aaaa"),
 		testChecked("farming", MoveTrap, "aaaa"), testChecked("war", MoveBind, "aaaa"),
 	}
+	plain := slices.Clip([]Checked{
+		testChecked("", "", "aaaa"), testChecked("", "", "aaaa"), testChecked("sea", MoveTrap, "aaaa"),
+	})
 	failed := testChecked("sleep", MoveBind, "a")
 	failed.Verdict.Fails = []Fail{FailBorrowed}
 	tests := []struct {
@@ -70,6 +74,22 @@ func TestPick(t *testing.T) {
 			testChecked("sea", MoveTrap, "longer"), testChecked("crime", MoveTrap, "short"),
 		},
 		WantResult: []int{0, 1},
+	}, { // Test 9: Rankings that disagree are a tie, which goes to the plain line, whatever the sum.
+		In: plain, Judged: []Judged{testJudged(0, 2, 1), testJudged(2, 1, 0)},
+		WantResult: []int{0, 2, 1},
+	}, { // Test 10: A comparison that every ranking puts first comes first.
+		In: plain, Judged: []Judged{testJudged(2, 0, 1), testJudged(2, 1, 0)},
+		WantResult: []int{2, 0, 1},
+	}, { // Test 11: A plain line goes ahead of a comparison it tied, even past a better plain line.
+		In: append(plain, four[1], four[2]), WantResult: []int{1, 2, 0},
+		Judged: []Judged{testJudged(1, 2, 0, 3, 4), testJudged(2, 0, 3, 4, 1)},
+	}, { // Test 12: With one ranking, it decides.
+		In: plain, Judged: []Judged{testJudged(2, 0, 1)}, WantResult: []int{2, 0, 1},
+	}, { // Test 13: With no ranking, plain lines come first.
+		In: plain, WantResult: []int{0, 1, 2},
+	}, { // Test 14: A preferred world keeps a place behind plain lines that won.
+		In: append(plain, four[3]), Judged: []Judged{testJudged(0, 1, 3, 2), testJudged(1, 0, 3, 2)},
+		Preferred: []string{"sea"}, WantResult: []int{0, 1, 2},
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {

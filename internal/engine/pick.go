@@ -26,8 +26,8 @@ func passing(checked []Checked) []int {
 // passed. Among comparisons, one from a preferred world comes before any other, earlier preferred
 // worlds first. After that the lowest sum of the judges' ranks wins, then the shorter one-liner,
 // then the earlier draft. With no rankings the order is the order of the drafts, which is the
-// scout's. A plain line goes ahead of the best comparison left unless the judges ranked that
-// comparison higher, so a tie goes to the plain line. With at most two plain lines, a comparison
+// scout's. A comparison goes ahead of a plain line only when every ranking puts it ahead, so
+// rankings that disagree are a tie, and a tie goes to the plain line. With at most two plain lines, a comparison
 // from a preferred world always has a place. The last place goes to the best
 // remaining draft whose move is not shown yet, unless a preferred world has earned it or every
 // move is already shown.
@@ -62,7 +62,7 @@ func pick(checked []Checked, judged []Judged, preferred []string) []int {
 			cmp.Compare(a, b),
 		)
 	})
-	order = placePlain(checked, order, sum)
+	order = placePlain(checked, order, judged)
 	if len(order) <= finalists {
 		return order
 	}
@@ -81,10 +81,9 @@ func pick(checked []Checked, judged []Judged, preferred []string) []int {
 	return append(slices.Clone(top), last)
 }
 
-// placePlain returns order with each plain line placed ahead of the first comparison that did not
-// beat it, going by sum, the ranks the judges gave added up. The plain lines keep their own
-// order, and so do the comparisons.
-func placePlain(checked []Checked, order []int, sum map[int]int) []int {
+// placePlain returns order with each comparison placed after every plain line it did not beat. The
+// comparisons keep their own order, and so do the plain lines placed ahead of the same comparison.
+func placePlain(checked []Checked, order []int, judged []Judged) []int {
 	var plain, compared []int
 	for _, i := range order {
 		if checked[i].Candidate.Plain() {
@@ -94,14 +93,29 @@ func placePlain(checked []Checked, order []int, sum map[int]int) []int {
 		}
 	}
 	out := make([]int, 0, len(order))
-	for len(plain) > 0 && len(compared) > 0 {
-		if sum[plain[0]] <= sum[compared[0]] {
-			out, plain = append(out, plain[0]), plain[1:]
-		} else {
-			out, compared = append(out, compared[0]), compared[1:]
+	for _, c := range compared {
+		var beaten []int
+		for _, p := range plain {
+			if beats(judged, c, p) {
+				beaten = append(beaten, p)
+			} else {
+				out = append(out, p)
+			}
 		}
+		out, plain = append(out, c), beaten
 	}
-	return slices.Concat(out, plain, compared)
+	return append(out, plain...)
+}
+
+// beats reports whether every ranking puts draft a ahead of draft b. With no rankings nothing beats
+// anything.
+func beats(judged []Judged, a, b int) bool {
+	at := func(j Judged, draft int) int {
+		return slices.IndexFunc(j.Order, func(p Place) bool { return p.Draft == draft })
+	}
+	return len(judged) > 0 && !slices.ContainsFunc(judged, func(j Judged) bool {
+		return at(j, a) >= at(j, b)
+	})
 }
 
 // plainWon reports whether a plain line comes first in picked because it is stronger than every
