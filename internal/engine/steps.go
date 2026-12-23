@@ -14,9 +14,11 @@ import (
 const (
 	// rounds caps how many times a run scouts.
 	rounds = 2
-	// alphabet holds the labels for judged drafts. A second round runs only when fewer than
-	// finalists have passed, so the most a run judges is two lines more than MaxWorlds, and two
-	// calls over them use 16 letters.
+	// unnamedProblem is what is wrong with a line that never names the real situation.
+	unnamedProblem = "Someone who hears only the one-liner cannot tell what it is about."
+	// alphabet holds the labels for judged drafts. A second round runs only when nothing has
+	// passed, so the most a run judges is two lines more than MaxWorlds, and two calls over them
+	// use 16 letters.
 	alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 )
 
@@ -38,8 +40,6 @@ func (t trial) line() string {
 	switch {
 	case t.err != nil:
 		return about + " No usable line came of it."
-	case t.checked.Verdict.Passed():
-		return about + " This one is already in use, so do not repeat it."
 	default:
 		return about + " Failed: " + util.CollapseSpace(t.checked.Verdict.Reason())
 	}
@@ -58,9 +58,9 @@ func (r *run) pullSkeleton(ctx context.Context) (Skeleton, error) {
 	return sk, nil
 }
 
-// search writes the plain lines, then scouts, drafts, and gates until enough lines have passed,
-// a scout keeps no image, or the rounds run out, adding what it finds to res. A round that fails
-// is only a note when there is already a line to offer.
+// search writes the plain lines, then scouts, drafts, and gates until a line has passed or the
+// rounds run out, adding what it finds to res. A round that fails is only a note when there is a
+// line to offer.
 func (r *run) search(ctx context.Context, res *Result) error {
 	var tried []string
 	preferred := r.preferred
@@ -82,8 +82,7 @@ func (r *run) search(ctx context.Context, res *Result) error {
 			res.Notes = append(res.Notes, fmt.Sprintf("round %d of images failed: %v", round, err))
 			return nil
 		}
-		keptNone := len(res.Scouted[len(res.Scouted)-1].Keep) == 0
-		if passed >= finalists || keptNone {
+		if passed > 0 {
 			return nil
 		}
 		preferred = nil
@@ -223,7 +222,8 @@ func (r *run) hear(ctx context.Context, round, item int, c Candidate) (Hearing, 
 
 // gate has c heard cold and then decides whether it is safe to say. Step is StepGate for a draft
 // and StepRecheck for a sharpened line. A call that fails leaves the conclusion empty and names
-// the failure as the only problem.
+// the failure as the only problem. A line whose own words do not name the real situation drifts,
+// whatever the gate says.
 func (r *run) gate(ctx context.Context, step Step, round, item int, c Candidate) (Checked, error) {
 	out := Checked{Candidate: c, Round: round}
 	heard, err := r.hear(ctx, round, item, c)
@@ -241,6 +241,10 @@ func (r *run) gate(ctx context.Context, step Step, round, item int, c Candidate)
 		out.Verdict.Problems = []string{"no verdict: " + err.Error()}
 		r.failed(ev, err)
 		return out, err
+	}
+	if !heard.named(c.OneLiner) && !slices.Contains(v.Fails, FailDrifts) {
+		v.Fails = append(v.Fails, FailDrifts)
+		v.Problems = append(v.Problems, unnamedProblem)
 	}
 	out.Verdict = v
 	ev.Status, ev.Detail = StatusKept, ""

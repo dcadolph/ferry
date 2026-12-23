@@ -86,7 +86,9 @@ func (m *testClaude) reply(model string, req engine.Request) (string, error) {
 		}
 		return "**\"The plain line from " + model + ".\"**\n", nil
 	case engine.StepHear:
-		return testJSON(engine.Hearing{About: "a leak", Wrong: "they wait"}), nil
+		return testJSON(engine.Hearing{
+			About: "a leak", Wrong: "they wait", Names: testBetween(req.Prompt, "<said>\n", "\n"),
+		}), nil
 	case "taught":
 		return testJSON(taughtReply{Line: "The taught line."}), nil
 	case engine.StepSkeleton:
@@ -100,13 +102,14 @@ func (m *testClaude) reply(model string, req engine.Request) (string, error) {
 		}), nil
 	case engine.StepScout:
 		var s engine.Scouted
-		for i := range 20 {
+		for i := range 10 {
 			s.Images = append(s.Images, engine.Image{
-				World: fmt.Sprintf("world %d", i+1), Scene: "A bear eats.", Mechanism: "it returns",
-				Move: engine.Move(engine.MoveTrap.Enum()[i%6]),
+				World: fmt.Sprintf("world %d", i+1), Scene: "A bear eats.", SameAct: "it eats",
+				Mechanism: "it returns",
+				Move:      engine.Move(engine.MoveTrap.Enum()[i%6]),
 			})
 		}
-		s.Keep = []int{1, 2, 3, 4, 5, 6}
+		s.Keep = []int{1, 2, 3, 4}
 		return testJSON(s), nil
 	case engine.StepDraft:
 		return testJSON(testCandidate("We feed the bear.", testBetween(req.Prompt, "World: ", "\n"))), nil

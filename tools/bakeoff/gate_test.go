@@ -40,7 +40,9 @@ func TestRunGate(t *testing.T) {
 	t.Parallel()
 	// say lists the failures the gate gives a line on each run. The last one repeats.
 	type say [][]engine.Fail
-	const heard = "         heard \"a leak\", doing wrong \"they wait\"\n"
+	heard := func(title string) string {
+		return "         heard \"a leak\", doing wrong \"they wait\", named by \"" + title + " line\"\n"
+	}
 	var (
 		pass     []engine.Fail
 		same     = []engine.Fail{engine.FailDrifts}
@@ -56,7 +58,7 @@ func TestRunGate(t *testing.T) {
 	}{{ // Test 0: All as it should be. Only a watched line's verdict is printed in full.
 		WantOutput: []string{
 			"ok     famous 0: passed 3 of 3\n", "ok     weak 0: passed 0 of 3\n",
-			"watch  watched: passed 1 of 1\n" + heard + "         concluded \"fix it\", no failures\n",
+			"watch  watched: passed 1 of 1\n" + heard("watched") + "         concluded \"fix it\", no failures\n",
 			"Famous strong lines passed: 2 of 2, needs 2.", "Fresh strong lines passed: 5 of 5, needs 4.",
 			"Fresh weak lines stopped: 8 of 8, needs 7.", "Old weak drafts stopped: 1 of 1, needs 1.",
 			"wavered on: 0.", "another reason: 0.",
@@ -74,7 +76,7 @@ func TestRunGate(t *testing.T) {
 	}, { // Test 3: Borrowed counts against a fresh line. One miss is allowed, and it is explained.
 		Say: map[string]say{"strong 0": {borrowed}},
 		WantOutput: []string{
-			"WRONG  strong 0: passed 0 of 3\n" + heard + "         concluded \"that is silly\", borrowed: it scolds\n",
+			"WRONG  strong 0: passed 0 of 3\n" + heard("strong 0") + "         concluded \"that is silly\", borrowed: it scolds\n",
 			"Fresh strong lines passed: 4 of 5, needs 4.",
 		},
 	}, { // Test 4: Two fresh strong lines stopped is a miss.

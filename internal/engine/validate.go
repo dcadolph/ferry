@@ -12,11 +12,12 @@ import (
 
 // Bounds on what a usable reply holds.
 const (
-	// MaxWorlds is the most preferred worlds one run takes, and how many images it drafts from
-	// in a round.
+	// MaxWorlds is the most preferred worlds one run takes.
 	MaxWorlds = 6
+	// mostKept is how many images a round drafts from, unless the speaker asked for more worlds.
+	mostKept = 4
 	// fewestImages is the shortest usable list of scouted images.
-	fewestImages = 12
+	fewestImages = 6
 	// mostMoves is the most moves a skeleton names.
 	mostMoves = 2
 	// fewestMappings and mostMappings bound the mapping list.
@@ -102,16 +103,18 @@ func cleanSkeleton(s *Skeleton) flaws {
 }
 
 // cleanScouted trims s, drops incomplete images, and settles Keep: an image for each preferred
-// world first, then the scout's own picks, then the rest of the list in order, up to MaxWorlds
-// different positions. It returns what is wrong with s. A preferred world with no image is a
+// world first, whether or not the scout picked it, and then the scout's own picks, up to mostKept
+// different positions or one for each preferred world, whichever is more. Keep ends up empty when
+// the scout picked nothing. It returns what is wrong with s. A preferred world with no image is a
 // soft flaw.
 func cleanScouted(s *Scouted, preferred []string) flaws {
 	moved := make(map[int]int, len(s.Images))
 	images := make([]Image, 0, len(s.Images))
 	for i, img := range s.Images {
 		img.World = util.CollapseSpace(img.World)
-		trimEach(&img.Scene, &img.Mechanism)
-		if img.World == "" || img.Scene == "" || img.Mechanism == "" || !img.Move.known() {
+		trimEach(&img.Scene, &img.SameAct, &img.Mechanism)
+		if slices.Contains([]string{img.World, img.Scene, img.SameAct, img.Mechanism}, "") ||
+			!img.Move.known() {
 			continue
 		}
 		images = append(images, img)
@@ -125,30 +128,32 @@ func cleanScouted(s *Scouted, preferred []string) flaws {
 			picks = append(picks, to)
 		}
 	}
+	all := slices.Clone(picks)
 	for i := range images {
-		picks = append(picks, i+1)
+		all = append(all, i+1)
 	}
 	var f flaws
 	var named []int
 	for _, w := range preferred {
-		at := slices.IndexFunc(picks, func(pos int) bool {
+		at := slices.IndexFunc(all, func(pos int) bool {
 			return worldKey(images[pos-1].World) == worldKey(w)
 		})
 		if at < 0 {
 			f.soft = append(f.soft, fmt.Sprintf("no image has the world %q, exactly as written", w))
 			continue
 		}
-		images[picks[at]-1].World = w
-		named = append(named, picks[at])
+		images[all[at]-1].World = w
+		named = append(named, all[at])
 	}
-	s.Keep = make([]int, 0, MaxWorlds)
+	most := max(mostKept, len(preferred))
+	s.Keep = make([]int, 0, most)
 	for _, pos := range slices.Concat(named, picks) {
-		if len(s.Keep) < MaxWorlds && !slices.Contains(s.Keep, pos) {
+		if len(s.Keep) < most && !slices.Contains(s.Keep, pos) {
 			s.Keep = append(s.Keep, pos)
 		}
 	}
 	if len(images) < fewestImages {
-		f.hard = append(f.hard, fmt.Sprintf("images needs twenty complete entries, got %d", len(images)))
+		f.hard = append(f.hard, fmt.Sprintf("images needs ten complete entries, got %d", len(images)))
 	}
 	return f
 }
@@ -202,11 +207,33 @@ func cleanPlainLines(p *PlainLines) flaws {
 
 // cleanHearing trims h and returns what is wrong with it.
 func cleanHearing(h *Hearing) flaws {
-	trimEach(&h.About, &h.Wrong)
+	trimEach(&h.About, &h.Wrong, &h.Names)
 	var f flaws
 	f.require("about", h.About)
 	f.require("wrong", h.Wrong)
 	return f
+}
+
+// named reports whether h holds words from line that name the real situation. Case, spacing,
+// curly quotes, and punctuation around the words do not matter. Words taken from several places,
+// split by a semicolon, an ellipsis, or a line break, each have to be in line.
+func (h Hearing) named(line string) bool {
+	plain := func(s string) string {
+		s = strings.NewReplacer("’", "'", "‘", "'", "“", `"`, "”", `"`).Replace(s)
+		return strings.ToLower(util.CollapseSpace(s))
+	}
+	edge := func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }
+	found := false
+	for _, words := range strings.Split(strings.NewReplacer("...", ";", "…", ";", "\n", ";").Replace(h.Names), ";") {
+		if words = strings.TrimFunc(plain(words), edge); words == "" {
+			continue
+		}
+		if !strings.Contains(plain(line), words) {
+			return false
+		}
+		found = true
+	}
+	return found
 }
 
 // checkText adds what is wrong with the three parts every line has, plain or not.

@@ -35,8 +35,8 @@ const testSummary = "The service crashes every night and we restart it every mor
 
 // testWorlds holds the worlds the mock model's scout keeps in each round.
 var testWorlds = [2][]string{ //nolint:gochecknoglobals // Not modified, simplifies testing.
-	{"the sea", "theater", "farming", "choirs", "wolves", "courtrooms"},
-	{"funerals", "chess", "beekeeping", "ballet", "mining", "circuses"},
+	{"the sea", "theater", "farming", "wolves"},
+	{"funerals", "chess", "beekeeping", "ballet"},
 }
 
 // testLines returns the text output for finalists from worlds, best first, when each one's
@@ -162,19 +162,20 @@ func testSkeleton() engine.Skeleton {
 	}
 }
 
-// testScouted returns twenty images, keeping the ones from worlds. The moves differ, so the
+// testScouted returns ten images, keeping the ones from worlds. The moves differ, so the
 // finalists are the best three.
 func testScouted(worlds ...string) engine.Scouted {
 	var s engine.Scouted
-	for i := range 20 {
+	for i := range 10 {
 		world := fmt.Sprintf("spare world %d", i+1)
 		if i < len(worlds) {
 			world = worlds[i]
 			s.Keep = append(s.Keep, i+1)
 		}
 		s.Images = append(s.Images, engine.Image{
-			World: world, Scene: "Someone feeds a bear.", Mechanism: "it comes back",
-			Move: engine.Move(engine.MoveTrap.Enum()[i%len(engine.MoveTrap.Enum())]),
+			World: world, Scene: "Someone feeds a bear.", SameAct: "feed it",
+			Mechanism: "it comes back",
+			Move:      engine.Move(engine.MoveTrap.Enum()[i%len(engine.MoveTrap.Enum())]),
 		})
 	}
 	return s
@@ -247,7 +248,7 @@ func testScout(prompt string) string {
 		return testJSON(testScouted(own...))
 	}
 	worlds := slices.Concat(strings.Split(asked, "\n- "), own)
-	return testJSON(testScouted(worlds[:engine.MaxWorlds]...))
+	return testJSON(testScouted(worlds[:min(len(worlds), engine.MaxWorlds)]...))
 }
 
 // testJudge answers a judge prompt. Both calls rank the drafts in the scout's order, which the
@@ -294,8 +295,11 @@ func testRepliesWith(t *testing.T, gate, recheck engine.Verdict) map[engine.Step
 			return testJSON(testCandidate(testBetween(prompt, "<image>\nWorld: ", "\n")))
 		},
 		engine.StepPlain: func(string) string { return testJSON(testPlain()) },
-		engine.StepHear: func(string) string {
-			return testJSON(engine.Hearing{About: "a service that crashes", Wrong: "they restart it"})
+		engine.StepHear: func(prompt string) string {
+			return testJSON(engine.Hearing{
+				About: "a service that crashes", Wrong: "they restart it",
+				Names: testBetween(prompt, "<said>\n", "\n"),
+			})
 		},
 		engine.StepGate: func(prompt string) string {
 			if !strings.Contains(prompt, "<world>") {
@@ -582,7 +586,7 @@ func TestRootJSON(t *testing.T) {
 				t.Errorf("skeleton mismatch (-want +got):\n%s", diff)
 			}
 			counts := []int{len(got.Scouted), len(got.Checked), len(got.Judged)}
-			if diff := cmp.Diff([]int{1, 8, 2}, counts); diff != "" {
+			if diff := cmp.Diff([]int{1, 6, 2}, counts); diff != "" {
 				t.Errorf("scouted, checked, and judged counts mismatch (-want +got):\n%s", diff)
 			}
 			if strings.Contains(out, `"notes"`) {
@@ -808,7 +812,7 @@ func TestRootNoFit(t *testing.T) {
 			if diff := cmp.Diff(reminder+"\n", cli.Stderr.String()); diff != "" {
 				t.Errorf("stderr mismatch (-want +got):\n%s", diff)
 			}
-			if diff := cmp.Diff(44, len(model.Requests())); diff != "" {
+			if diff := cmp.Diff(32, len(model.Requests())); diff != "" {
 				t.Errorf("model call count mismatch (-want +got):\n%s", diff)
 			}
 			out := cli.Stdout.String()
@@ -833,7 +837,7 @@ func TestRootNoFit(t *testing.T) {
 				t.Errorf("skeleton mismatch (-want +got):\n%s", diff)
 			}
 			counts := []int{len(got.Scouted), len(got.Checked), len(got.Judged)}
-			if diff := cmp.Diff([]int{2, 14, 0}, counts); diff != "" {
+			if diff := cmp.Diff([]int{2, 10, 0}, counts); diff != "" {
 				t.Errorf("scouted, checked, and judged counts mismatch (-want +got):\n%s", diff)
 			}
 			for _, c := range got.Checked {
@@ -881,32 +885,32 @@ func TestRootNote(t *testing.T) {
 	}{{ // Test 0: Failed sharpen calls leave the checked drafts, each with its note.
 		Model: failStep(engine.StepSharpen),
 		Args:  []string{testSummary}, WantStdout: testDraftText(),
-		WantStderr: stderr(each(sharpNote)...), WantCalls: 30,
+		WantStderr: stderr(each(sharpNote)...), WantCalls: 24,
 	}, { // Test 1: Sharpened texts that fail their check give way to the drafts.
 		Model: &testModel{Replies: recheckDrops},
 		Args:  []string{testSummary}, WantStdout: testDraftText(),
-		WantStderr: stderr(each(recheckNote)...), WantCalls: 36,
+		WantStderr: stderr(each(recheckNote)...), WantCalls: 30,
 	}, { // Test 2: Show work prints the sharpened texts that failed too.
 		Model:      &testModel{Replies: recheckDrops},
 		Args:       []string{"--show-work", testSummary},
 		WantStdout: testWorkText(t, &testModel{Replies: recheckDrops}),
-		WantStderr: stderr(each(recheckNote)...), WantCalls: 36,
+		WantStderr: stderr(each(recheckNote)...), WantCalls: 30,
 	}, { // Test 3: JSON output carries the notes too, and stderr still says them.
 		Model: failStep(engine.StepSharpen),
 		Args:  []string{"--json", testSummary}, WantNote: sharpNote,
-		WantStderr: stderr(each(sharpNote)...), WantCalls: 30,
+		WantStderr: stderr(each(sharpNote)...), WantCalls: 24,
 	}, { // Test 4: Failed judge calls leave the scout's order and one note about the run.
 		Model: failStep(engine.StepJudge),
 		Args:  []string{testSummary}, WantStdout: testText(),
-		WantStderr: stderr(judgeNote), WantCalls: 36,
+		WantStderr: stderr(judgeNote), WantCalls: 30,
 	}, { // Test 5: One survivor of two rounds skips the judges.
 		Model: &testModel{Replies: testPassOnly(t, "chess")},
 		Args:  []string{testSummary}, WantStdout: testText("chess"),
-		WantStderr: stderr(oneNote), WantCalls: 47,
-	}, { // Test 6: Two survivors, one from each round.
-		Model: &testModel{Replies: testPassOnly(t, "wolves", "chess")},
-		Args:  []string{testSummary}, WantStdout: testText("wolves", "chess"),
-		WantStderr: stderr(twoNote), WantCalls: 52,
+		WantStderr: stderr(oneNote), WantCalls: 35,
+	}, { // Test 6: Two survivors are enough, so nothing scouts again.
+		Model: &testModel{Replies: testPassOnly(t, "theater", "wolves")},
+		Args:  []string{testSummary}, WantStdout: testText("theater", "wolves"),
+		WantStderr: stderr(twoNote), WantCalls: 27,
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
@@ -961,9 +965,9 @@ func TestRootTerminal(t *testing.T) {
 		WantLines: []string{
 			promptText + "\n\n", "\nRead the situation  0s\n",
 			"\nRound 1  finding images, then drafting from the best\n",
-			"  ✓ the sea                 passed\n", "  ✓ courtrooms              passed\n",
+			"  ✓ the sea                 passed\n", "  ✓ wolves                  passed\n",
 			"\nRanking what held up\n", "\nSharpening the best\n",
-			"\nDone in 0s · 36 calls\n\n",
+			"\nDone in 0s · 30 calls\n\n",
 		},
 	}, { // Test 1: A summary given as arguments gets the progress lines and no prompt.
 		Args: []string{testSummary}, WantPrompt: 0,
@@ -1098,19 +1102,19 @@ func TestRootWriteErrors(t *testing.T) {
 		Args: nil, FailErr: true, Want: ErrWrite, WantCode: 1, WantClients: 0, WantCalls: 0,
 	}, { // Test 1: A text result that cannot be written.
 		Args: []string{testSummary}, FailOut: true, Want: render.ErrWrite,
-		WantCode: 1, WantClients: 1, WantCalls: 36,
+		WantCode: 1, WantClients: 1, WantCalls: 30,
 	}, { // Test 2: A JSON result that cannot be written.
 		Args: []string{"--json", testSummary}, FailOut: true, Want: ErrWrite,
-		WantCode: 1, WantClients: 1, WantCalls: 36,
+		WantCode: 1, WantClients: 1, WantCalls: 30,
 	}, { // Test 3: The version cannot be written.
 		Args: []string{"--version"}, FailOut: true, Want: errTestWrite,
 		WantCode: 1, WantClients: 0, WantCalls: 0,
 	}, { // Test 4: The work of a no-fit run cannot be written, and the run is still a no-fit.
 		Args: []string{testSummary}, FailOut: true, NoFit: true, Want: render.ErrWrite,
-		WantCode: 3, WantClients: 1, WantCalls: 44,
+		WantCode: 3, WantClients: 1, WantCalls: 32,
 	}, { // Test 5: The partial JSON of a no-fit run cannot be written.
 		Args: []string{"--json", testSummary}, FailOut: true, NoFit: true, Want: ErrWrite,
-		WantCode: 3, WantClients: 1, WantCalls: 44,
+		WantCode: 3, WantClients: 1, WantCalls: 32,
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {

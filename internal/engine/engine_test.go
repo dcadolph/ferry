@@ -147,14 +147,19 @@ func says(v any) []testReply {
 
 // testScript returns replies that let every step succeed, and then applies overrides. The gate
 // stops both plain lines, so only comparisons are left unless a test passes "gate/". The scout
-// keeps world1 to world6, and both judges rank them in that order.
+// keeps world1 to world4, and both judges rank them in that order.
 func testScript(overrides map[string][]testReply) map[string][]testReply {
 	replies := map[string][]testReply{
 		"skeleton": says(testSkeleton()),
 		"plain":    says(testPlain()),
-		"hear":     says(testHearing()),
-		"gate/":    says(testFailed()),
-		"scout":    says(testScouted()),
+		"hear": {{From: func(req Request) string {
+			h := testHearing()
+			_, h.Names, _ = strings.Cut(req.Prompt, "<said>\n")
+			h.Names, _, _ = strings.Cut(h.Names, "\n")
+			return toJSON(h)
+		}}},
+		"gate/": says(testFailed()),
+		"scout": says(testScouted()),
 		"draft/*": {{From: func(req Request) string {
 			return toJSON(testCandidate(promptWorld(req.Prompt)))
 		}}},
@@ -209,16 +214,17 @@ func testSkeleton() Skeleton {
 	}
 }
 
-// testScouted returns twenty images, world1 to world20, that keeps the given positions, or the
-// first six when none are given. Every image makes the trap move.
+// testScouted returns twelve images, world1 to world12, that keeps the given positions, or the
+// first four when none are given. Every image makes the trap move.
 func testScouted(keep ...int) Scouted {
 	if len(keep) == 0 {
-		keep = []int{1, 2, 3, 4, 5, 6}
+		keep = []int{1, 2, 3, 4}
 	}
 	s := Scouted{Keep: keep}
-	for i := range 20 {
+	for i := range 12 {
 		s.Images = append(s.Images, Image{
 			World: fmt.Sprintf("world%d", i+1), Scene: "A dog waits at a gate.",
+			SameAct:   "it waits each time",
 			Mechanism: "it looks safe and is not", Move: MoveTrap,
 		})
 	}
@@ -335,6 +341,8 @@ func TestRunPlain(t *testing.T) {
 		return []testReply{{From: func(req Request) string { return toJSON(testRanking(req.Prompt, first...)) }}}
 	}
 	const patch, release = "patch", "release"
+	none := testScouted()
+	none.Keep = nil
 	tests := []struct {
 		Replies   map[string][]testReply
 		Worlds    []string
@@ -343,22 +351,22 @@ func TestRunPlain(t *testing.T) {
 		WantNotes []string
 		WantCalls int
 		Want      error
-	}{{ // Test 0: Plain lines that win go first with a note. All 36 calls are counted.
+	}{{ // Test 0: Plain lines that win go first with a note. All 30 calls are counted.
 		Replies:   testScript(map[string][]testReply{"gate/": pass, "judge/*": lead(patch, release)}),
-		WantFirst: plainName, WantPlain: 2, WantNotes: []string{plainNote}, WantCalls: 36,
+		WantFirst: plainName, WantPlain: 2, WantNotes: []string{plainNote}, WantCalls: 30,
 	}, { // Test 1: The judges split, and the tie goes to the plain line.
 		Replies: testScript(map[string][]testReply{
 			"gate/": pass, "judge/1": lead(patch, "world1"), "judge/2": lead("world1", patch),
 		}),
-		WantFirst: plainName, WantPlain: 2, WantNotes: []string{plainNote}, WantCalls: 36,
+		WantFirst: plainName, WantPlain: 2, WantNotes: []string{plainNote}, WantCalls: 30,
 	}, { // Test 2: A comparison both judges put first leads, with no note.
 		Replies:   testScript(map[string][]testReply{"gate/": pass, "judge/*": lead("world1", patch)}),
-		WantFirst: "world1", WantPlain: 2, WantCalls: 36,
+		WantFirst: "world1", WantPlain: 2, WantCalls: 30,
 	}, { // Test 3: No comparison passes, and that is a result and not an error.
 		Replies: testScript(map[string][]testReply{
 			"gate/": pass, "gate/*": says(testFailed()), "judge/*": lead(patch, release),
 		}),
-		WantFirst: plainName, WantPlain: 2, WantCalls: 52,
+		WantFirst: plainName, WantPlain: 2, WantCalls: 27,
 		WantNotes: []string{"only 2 drafts passed the check, so there are fewer to show", plainNote},
 	}, { // Test 4: A scout that fails leaves the plain lines.
 		Replies: testScript(map[string][]testReply{
@@ -371,16 +379,24 @@ func TestRunPlain(t *testing.T) {
 		},
 	}, { // Test 5: Plain lines that fail leave the comparisons and a note.
 		Replies:   testScript(map[string][]testReply{"plain": fail}),
-		WantFirst: "world1", WantCalls: 32,
+		WantFirst: "world1", WantCalls: 26,
 		WantNotes: []string{"the plain lines failed: model call: plain step: test model failure"},
 	}, { // Test 6: A line that cannot be heard gets no verdict, so nothing is offered.
-		Replies: testScript(map[string][]testReply{"hear": fail}), WantCalls: 17, Want: ErrModelCall,
+		Replies: testScript(map[string][]testReply{"hear": fail}), WantCalls: 13, Want: ErrModelCall,
 	}, { // Test 7: A world the speaker asked for still shows when the judges put it last.
 		Replies: testScript(map[string][]testReply{
-			"gate/": pass, "judge/*": lead(patch, release, "world1", "world2", "world3", "world4", "world5"),
+			"gate/": pass, "judge/*": lead(patch, release, "world1", "world2", "world3"),
 		}),
 		Worlds: []string{"world6"}, WantFirst: plainName, WantPlain: 2,
-		WantNotes: []string{plainNote}, WantCalls: 36,
+		WantNotes: []string{plainNote}, WantCalls: 30,
+	}, { // Test 8: A scout that keeps no image leaves the plain lines, and nothing scouts again.
+		Replies: testScript(map[string][]testReply{
+			"gate/": pass, "scout": says(none), "judge/*": lead(patch, release),
+		}),
+		WantFirst: plainName, WantPlain: 2, WantCalls: 15,
+		WantNotes: []string{"only 2 drafts passed the check, so there are fewer to show", plainNote},
+	}, { // Test 9: With no image kept and no plain line passing, a second scout gets a try.
+		Replies: testScript(map[string][]testReply{"scout": says(none)}), WantCalls: 8, Want: ErrNoFit,
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
@@ -476,10 +492,10 @@ func TestRun(t *testing.T) {
 	t.Parallel()
 	fail := []testReply{{Err: errTestModel}}
 	bad := []testReply{{Text: "{not json"}}
-	round2 := testScouted(7, 8, 9, 10, 11, 12)
+	round2 := testScouted(7, 8, 9, 10)
 	twoScouts := []testReply{says(testScouted())[0], says(round2)[0]}
 	named := testScouted()
-	named.Images[19].World = "Boats"
+	named.Images[11].World = "Boats"
 	noTurn := testSkeleton()
 	noTurn.Turn = ""
 	long := testSharp("world1")
@@ -487,10 +503,8 @@ func TestRun(t *testing.T) {
 	lesson := testCandidate("world1")
 	lesson.OneLiner = "Imagine a gate."
 	const line = "world1: A dog waits at a gate."
-	six := []string{
-		"1 world1 passed", "1 world2 passed", "1 world3 passed", "1 world4 passed",
-		"1 world5 passed", "1 world6 passed",
-	}
+	four := []string{"1 world1 passed", "1 world2 passed", "1 world3 passed", "1 world4 passed"}
+	six := append(slices.Clone(four), "1 world5 passed", "1 world6 passed")
 	sharp3 := []string{"world1 sharp", "world2 sharp", "world3 sharp"}
 
 	tests := []struct {
@@ -507,181 +521,169 @@ func TestRun(t *testing.T) {
 		WantCalls   int
 		WantErrText string
 		Want        error
-	}{{ // Test 0: A clean run makes 22 calls and offers three sharpened comparisons.
+	}{{ // Test 0: A clean run makes 18 calls and offers three sharpened comparisons.
 		Replies:       testScript(nil),
 		WantFinalists: sharp3,
-		WantChecked:   six,
+		WantChecked:   four,
 		WantPrompts: map[string]string{
 			"draft/world2":   "Why it works: it looks safe and is not\nMove: trap\n",
 			"gate/world2":    "One-liner: The world2 gate is open.\nSpoken: ",
 			"sharpen/world1": "A suggestion from the check: name the gate\n",
 			"recheck/world1": "One-liner: Shut the world1 gate.\n",
 			"judge/1":        "\n\nA\nOne-liner: The world1 gate",
-			"judge/2":        "\n\nG\nOne-liner: The world6 gate",
+			"judge/2":        "\n\nE\nOne-liner: The world4 gate",
 		},
 		WantJudged: 2,
-		WantCalls:  22,
-	}, { // Test 1: Two drafts pass, so a second round runs and is told what was tried.
+		WantCalls:  18,
+	}, { // Test 1: Nothing passes, so a second round runs and is told what was tried.
 		Replies: testScript(with(failGates(1, 2, 3, 4), map[string][]testReply{"scout": twoScouts})),
-		// Names sort as text, so world10 ranks ahead of world5.
-		WantFinalists: []string{"world10 sharp", "world11 sharp", "world12 sharp"},
+		// Names sort as text, so world10 ranks ahead of world7.
+		WantFinalists: []string{"world10 sharp", "world7 sharp", "world8 sharp"},
 		WantChecked: []string{
 			"1 world1 failed", "1 world2 failed", "1 world3 failed", "1 world4 failed",
-			"1 world5 passed", "1 world6 passed", "2 world7 passed", "2 world8 passed",
-			"2 world9 passed", "2 world10 passed", "2 world11 passed", "2 world12 passed",
+			"2 world7 passed", "2 world8 passed", "2 world9 passed", "2 world10 passed",
 		},
 		WantPrompts: map[string]string{
 			"scout": "<tried>\n- " + line + " Failed: talks down: " + testProblem + "\n",
 		},
 		WantJudged: 2,
-		WantCalls:  35,
+		WantCalls:  27,
 	}, { // Test 2: One survivor after both rounds skips the judge.
-		Replies: testScript(with(failGates(2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12),
+		Replies: testScript(with(failGates(1, 2, 3, 4, 8, 9, 10),
 			map[string][]testReply{"scout": twoScouts})),
-		WantFinalists: []string{"world1 sharp"},
+		WantFinalists: []string{"world7 sharp"},
 		WantChecked: []string{
-			"1 world1 passed", "1 world2 failed", "1 world3 failed", "1 world4 failed",
-			"1 world5 failed", "1 world6 failed", "2 world7 failed", "2 world8 failed",
-			"2 world9 failed", "2 world10 failed", "2 world11 failed", "2 world12 failed",
+			"1 world1 failed", "1 world2 failed", "1 world3 failed", "1 world4 failed",
+			"2 world7 passed", "2 world8 failed", "2 world9 failed", "2 world10 failed",
 		},
 		WantNotes: []string{"only one draft passed the check, so there are no others to show"},
-		WantPrompts: map[string]string{
-			"scout": line + " This one is already in use, so do not repeat it.\n",
-		},
-		WantCalls: 29,
+		WantCalls: 21,
 	}, { // Test 3: Nothing passes in either round.
 		Replies: testScript(map[string][]testReply{"gate/*": says(testFailed())}),
 		WantChecked: []string{
 			"1 world1 failed", "1 world2 failed", "1 world3 failed", "1 world4 failed",
-			"1 world5 failed", "1 world6 failed", "2 world1 failed", "2 world2 failed",
-			"2 world3 failed", "2 world4 failed", "2 world5 failed", "2 world6 failed",
+			"2 world1 failed", "2 world2 failed", "2 world3 failed", "2 world4 failed",
 		},
-		WantCalls:   27,
+		WantCalls:   19,
 		WantErrText: "closest was said plainly: talks down: " + testProblem,
 		Want:        ErrNoFit,
 	}, { // Test 4: One judge call fails, and the other decides.
 		Replies:       testScript(map[string][]testReply{"judge/2": fail}),
 		WantFinalists: sharp3,
-		WantChecked:   six,
+		WantChecked:   four,
 		WantNotes: []string{"one of the two rankings failed, so the other decided: " +
 			"model call: judge step: test model failure"},
 		WantJudged: 1,
-		WantCalls:  22,
+		WantCalls:  18,
 	}, { // Test 5: Both judge calls fail, and the scout's order stands.
 		Replies: testScript(map[string][]testReply{
-			"judge/*": fail, "scout": says(testScouted(6, 5, 4, 3, 2, 1)),
+			"judge/*": fail, "scout": says(testScouted(4, 3, 2, 1)),
 		}),
-		WantFinalists: []string{"world6 sharp", "world5 sharp", "world4 sharp"},
+		WantFinalists: []string{"world4 sharp", "world3 sharp", "world2 sharp"},
 		WantChecked: []string{
-			"1 world6 passed", "1 world5 passed", "1 world4 passed", "1 world3 passed",
-			"1 world2 passed", "1 world1 passed",
+			"1 world4 passed", "1 world3 passed", "1 world2 passed", "1 world1 passed",
 		},
 		WantNotes: []string{"both rankings failed, so these are in the order the images were found: " +
 			"model call: judge step: test model failure\nmodel call: judge step: test model failure"},
-		WantCalls: 22,
+		WantCalls: 18,
 	}, { // Test 6: A failed sharpen offers the draft and says so.
 		Replies:       testScript(map[string][]testReply{"sharpen/world1": fail}),
 		WantFinalists: []string{"world1 draft", "world2 sharp", "world3 sharp"},
-		WantChecked:   six,
+		WantChecked:   four,
 		WantFirstNote: "sharpening failed, so this is the draft that passed: " +
 			"model call: sharpen step: test model failure",
 		WantJudged: 2,
-		WantCalls:  21,
+		WantCalls:  17,
 	}, { // Test 7: A sharpened text that does not pass gives way to the draft.
 		Replies:       testScript(map[string][]testReply{"recheck/world1": says(testFailed())}),
 		WantFinalists: []string{"world1 draft", "world2 sharp", "world3 sharp"},
-		WantChecked:   six,
+		WantChecked:   four,
 		WantFirstNote: "the sharpened text did not pass its check, so this is the draft that " +
 			"passed: talks down: " + testProblem,
 		WantJudged: 2,
-		WantCalls:  22,
+		WantCalls:  18,
 	}, { // Test 8: A recheck call that fails gives way to the draft too.
 		Replies:       testScript(map[string][]testReply{"recheck/world1": fail}),
 		WantFinalists: []string{"world1 draft", "world2 sharp", "world3 sharp"},
-		WantChecked:   six,
+		WantChecked:   four,
 		WantFirstNote: "the check of the sharpened text failed, so this is the draft that passed: " +
 			"model call: recheck step: test model failure",
 		WantJudged: 2,
-		WantCalls:  22,
+		WantCalls:  18,
 	}, { // Test 9: A sharpened text that is still too long after its retry is kept with a note.
 		Replies:       testScript(map[string][]testReply{"sharpen/world1": says(long)}),
 		WantFinalists: sharp3,
-		WantChecked:   six,
+		WantChecked:   four,
 		WantFirstNote: "kept as is: one_liner has 3 sentences, and the limit is 2",
 		WantJudged:    2,
-		WantCalls:     23,
+		WantCalls:     19,
 	}, { // Test 10: Text that comes back unchanged is not gated again.
 		Replies: testScript(map[string][]testReply{
 			"sharpen/world1": says(testCandidate("world1")),
 		}),
 		WantFinalists: []string{"world1 draft", "world2 sharp", "world3 sharp"},
-		WantChecked:   six,
+		WantChecked:   four,
 		WantJudged:    2,
-		WantCalls:     21,
+		WantCalls:     17,
 	}, { // Test 11: A preferred world that passes goes first, whatever its rank.
 		Replies:       testScript(map[string][]testReply{"scout": says(named)}),
 		Worlds:        []string{" boats "},
 		WantFinalists: []string{"boats sharp", "world1 sharp", "world2 sharp"},
-		WantChecked:   append([]string{"1 boats passed"}, six[:5]...),
+		WantChecked:   append([]string{"1 boats passed"}, four[:3]...),
 		WantPrompts:   map[string]string{"scout": "and keep it:\n- boats\n"},
 		WantJudged:    2,
-		WantCalls:     22,
+		WantCalls:     18,
 	}, { // Test 12: A preferred world that fails is not offered.
 		Replies: testScript(map[string][]testReply{
 			"scout": says(named), "gate/boats": says(testFailed()),
 		}),
 		Worlds:        []string{"boats"},
 		WantFinalists: sharp3,
-		WantChecked:   append([]string{"1 boats failed"}, six[:5]...),
+		WantChecked:   append([]string{"1 boats failed"}, four[:3]...),
 		WantJudged:    2,
-		WantCalls:     22,
+		WantCalls:     18,
 	}, { // Test 13: A preferred world the scout never finds costs a retry and a note.
 		Replies:       testScript(nil),
 		Worlds:        []string{"boats"},
 		WantFinalists: sharp3,
-		WantChecked:   six,
+		WantChecked:   four,
 		WantNotes: []string{"the scout missed a world you asked for: " +
 			`no image has the world "boats", exactly as written`},
 		WantJudged: 2,
-		WantCalls:  23,
+		WantCalls:  19,
 	}, { // Test 14: A skeleton with no turn gets one retry that names the problem.
 		Replies: testScript(map[string][]testReply{
 			"skeleton": {says(noTurn)[0], says(testSkeleton())[0]},
 		}),
 		WantFinalists: sharp3,
-		WantChecked:   six,
+		WantChecked:   four,
 		WantPrompts:   map[string]string{"skeleton": "could not be used: turn is empty."},
 		WantJudged:    2,
-		WantCalls:     23,
+		WantCalls:     19,
 	}, { // Test 15: A skeleton that never decodes ends the run.
 		Replies: testScript(map[string][]testReply{"skeleton": bad}), WantCalls: 2,
 		WantErrText: "skeleton step: the reply is not valid JSON", Want: ErrBadReply,
 	}, { // Test 16: A scout that fails in the first round ends the run.
 		Replies: testScript(map[string][]testReply{"scout": fail}), WantCalls: 2,
 		WantErrText: "scout step", Want: ErrModelCall,
-	}, { // Test 17: A scout that fails in the second round leaves the first round's drafts.
-		Replies: testScript(with(failGates(3, 4, 5, 6), map[string][]testReply{
+	}, { // Test 17: A scout that fails in the second round ends the run when nothing has passed.
+		Replies: testScript(with(failGates(1, 2, 3, 4), map[string][]testReply{
 			"scout": {says(testScouted())[0], fail[0]},
 		})),
-		WantFinalists: []string{"world1 sharp", "world2 sharp"},
 		WantChecked: []string{
-			"1 world1 passed", "1 world2 passed", "1 world3 failed", "1 world4 failed",
-			"1 world5 failed", "1 world6 failed",
+			"1 world1 failed", "1 world2 failed", "1 world3 failed", "1 world4 failed",
 		},
-		WantNotes: []string{
-			"round 2 of images failed: model call: scout step: test model failure",
-			"only 2 drafts passed the check, so there are fewer to show",
-		},
-		WantJudged: 2,
-		WantCalls:  21,
+		WantCalls: 11, WantErrText: "scout step", Want: ErrModelCall,
 	}, { // Test 18: Every draft failing ends the run when there are no plain lines either.
-		Replies: testScript(map[string][]testReply{"draft/*": fail, "plain": fail}), WantCalls: 8,
+		Replies: testScript(map[string][]testReply{"draft/*": fail, "plain": fail}), WantCalls: 6,
 		WantNotes:   []string{"the plain lines failed: model call: plain step: test model failure"},
 		WantErrText: "every draft in round 1 failed: world1: model call", Want: ErrModelCall,
 	}, { // Test 19: A draft that opens like a lesson twice is skipped, and so is a failed gate.
+		// Asking for six worlds keeps six images.
 		Replies: testScript(map[string][]testReply{
 			"draft/world1": says(lesson), "gate/world2": fail,
 		}),
+		Worlds:        []string{"world1", "world2", "world3", "world4", "world5", "world6"},
 		WantFinalists: []string{"world3 sharp", "world4 sharp", "world5 sharp"},
 		WantChecked:   append([]string{"1 world2 unchecked"}, six[2:]...),
 		WantJudged:    2,
@@ -691,10 +693,23 @@ func TestRun(t *testing.T) {
 			"sharpen/world1": {says(long)[0], fail[0]},
 		}),
 		WantFinalists: sharp3,
-		WantChecked:   six,
+		WantChecked:   four,
 		WantFirstNote: "kept as is: one_liner has 3 sentences, and the limit is 2",
 		WantJudged:    2,
-		WantCalls:     23,
+		WantCalls:     19,
+	}, { // Test 21: A line whose own words never name the real thing drifts, whatever the gate says.
+		Replies: testScript(map[string][]testReply{"hear": {{From: func(req Request) string {
+			h := testHearing()
+			h.Names = "gate"
+			if strings.Contains(req.Prompt, "world1 gate") {
+				h.Names = ""
+			}
+			return toJSON(h)
+		}}}}),
+		WantFinalists: []string{"world2 sharp", "world3 sharp", "world4 sharp"},
+		WantChecked:   append([]string{"1 world1 failed"}, four[1:]...),
+		WantJudged:    2,
+		WantCalls:     18,
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
@@ -822,7 +837,7 @@ func TestRunReservedTags(t *testing.T) {
 // TestRunJudged checks that both rankings point at the right drafts under different letters.
 func TestRunJudged(t *testing.T) {
 	t.Parallel()
-	model := newTestModel(testScript(with(failGates(4, 5, 6), map[string][]testReply{
+	model := newTestModel(testScript(with(failGates(4), map[string][]testReply{
 		"judge/2": {{From: func(req Request) string {
 			return toJSON(testRanking(req.Prompt, "world3"))
 		}}},
@@ -854,17 +869,19 @@ func TestRunEvents(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		Replies    map[string][]testReply
+		Worlds     []string
 		WantCounts map[string]int
 	}{{ // Test 0: Every step succeeds.
 		Replies: testScript(nil),
 		WantCounts: map[string]int{
 			"skeleton started": 1, "skeleton done": 1, "scout started": 1, "scout done": 1,
-			"draft started": 6, "draft done": 6, "gate started": 8, "gate kept": 6, "gate dropped": 2,
-			"plain started": 1, "plain done": 1, "hear started": 11, "hear done": 11,
+			"draft started": 4, "draft done": 4, "gate started": 6, "gate kept": 4, "gate dropped": 2,
+			"plain started": 1, "plain done": 1, "hear started": 9, "hear done": 9,
 			"judge started": 2, "judge done": 2, "sharpen started": 3, "sharpen done": 3,
 			"recheck started": 3, "recheck kept": 3,
 		},
-	}, { // Test 1: One failure of each kind.
+	}, { // Test 1: One failure of each kind, among six images the speaker asked for.
+		Worlds: []string{"world1", "world2", "world3", "world4", "world5", "world6"},
 		Replies: testScript(with(failGates(1), map[string][]testReply{
 			"draft/world2": {{Err: errTestModel}}, "gate/world3": {{Err: errTestModel}},
 			"judge/1": {{Err: errTestModel}}, "sharpen/world4": {{Err: errTestModel}},
@@ -899,7 +916,7 @@ func TestRunEvents(t *testing.T) {
 				}
 				open[id] = ev.Status == StatusStarted
 			}})
-			if _, err := eng.Run(context.Background(), Input{Summary: testSummary}); err != nil {
+			if _, err := eng.Run(context.Background(), Input{Summary: testSummary, Worlds: test.Worlds}); err != nil {
 				t.Fatalf("run: %v", err)
 			}
 			if diff := cmp.Diff(test.WantCounts, counts); diff != "" {
@@ -1043,7 +1060,9 @@ func TestSkeletonAndGate(t *testing.T) {
 	if diff := cmp.Diff(testFailed(), got.Verdict, cmpopts.EquateEmpty()); diff != "" {
 		t.Errorf("verdict mismatch (-want +got):\n%s", diff)
 	}
-	if diff := cmp.Diff(testHearing(), got.Hearing); diff != "" {
+	heard := testHearing()
+	heard.Names = testCandidate("sea").OneLiner
+	if diff := cmp.Diff(heard, got.Hearing); diff != "" {
 		t.Errorf("hearing mismatch (-want +got):\n%s", diff)
 	}
 	if diff := cmp.Diff(3, len(model.requests)); diff != "" {

@@ -105,6 +105,8 @@ type Image struct {
 	World string `json:"world" desc:"The part of life the scene comes from, in a few words."`
 	// Scene is what happens, in one sentence.
 	Scene string `json:"scene" desc:"The scene, in one sentence."`
+	// SameAct is what the people in the scene do, in the real act's own verb.
+	SameAct string `json:"same_act" desc:"What they do, with the real act's verb or a true synonym."`
 	// Mechanism is what in the scene forces the listener to the turn.
 	Mechanism string `json:"mechanism" desc:"What in the scene forces the listener to the turn."`
 	// Move is what a line from this scene would do to the listener.
@@ -114,9 +116,10 @@ type Image struct {
 // Scouted is the reply of the scout step: the images it found and the ones worth drafting.
 type Scouted struct {
 	// Images lists every image found.
-	Images []Image `json:"images" desc:"Twenty images from very different parts of life."`
-	// Keep lists the positions in Images of the strongest ones, counting from 1.
-	Keep []int `json:"keep" desc:"Positions of the six strongest images, counting from 1."`
+	Images []Image `json:"images" desc:"Ten images of people doing the same thing."`
+	// Keep lists the positions in Images of the ones worth drafting, counting from 1. It may be
+	// empty.
+	Keep []int `json:"keep" desc:"Positions of the images that match, counting from 1, or empty."`
 }
 
 // PlainLine is one line that says the real thing straight, with no picture.
@@ -180,6 +183,9 @@ type Hearing struct {
 	About string `json:"about" desc:"What the line is about, or: can't tell."`
 	// Wrong is what the people in the real situation are doing wrong.
 	Wrong string `json:"wrong" desc:"What these people are doing wrong, or: can't tell."`
+	// Names holds the words of the line that name the real situation, copied exactly. It is empty
+	// when the line shows only a picture.
+	Names string `json:"names" desc:"Exact words from the line that name the real thing, or empty."`
 }
 
 // Verdict is the gate's decision on one comparison. The model writes the fields of a reply in

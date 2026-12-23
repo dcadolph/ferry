@@ -49,7 +49,7 @@ func TestRender(t *testing.T) {
 	}, { // Test 2: A first scout prompt names no worlds and nothing tried.
 		Name:      "scout.tmpl",
 		Data:      full,
-		WantHas:   []string{summaryTag, audienceTag, skeletonTail, "List twenty images."},
+		WantHas:   []string{summaryTag, audienceTag, skeletonTail, "List ten images."},
 		WantLacks: []string{"<tried>", "asked for these worlds"},
 	}, { // Test 3: A scout prompt lists the preferred worlds and the images already tried.
 		Name: "scout.tmpl",
@@ -64,6 +64,7 @@ func TestRender(t *testing.T) {
 		WantHas: []string{
 			summaryTag, audienceTag, skeletonTail,
 			"<image>\nWorld: world1\nScene: A dog waits at a gate.\n" +
+				"The same act: it waits each time\n" +
 				"Why it works: it looks safe and is not\nMove: trap\n</image>",
 		},
 	}, { // Test 5: The gate prompt shows the one-liner above the spoken version.

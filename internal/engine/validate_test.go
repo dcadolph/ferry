@@ -64,8 +64,12 @@ func TestCleanScouted(t *testing.T) {
 	blankSecond.Keep = []int{3, 2, 4}
 	badMove := testScouted()
 	badMove.Images[0].Move = "sermon"
+	none := testScouted()
+	none.Keep = nil
+	noAct := testScouted()
+	noAct.Images[0].SameAct = " "
 	short := testScouted()
-	short.Images = short.Images[:11]
+	short.Images = short.Images[:5]
 	tests := []struct {
 		In         Scouted
 		Preferred  []string
@@ -73,26 +77,33 @@ func TestCleanScouted(t *testing.T) {
 		WantImages int
 		WantHard   []string
 		WantSoft   []string
-	}{{ // Test 0: Six good picks stay as given.
-		In: testScouted(6, 5, 4, 3, 2, 1), WantKeep: []int{6, 5, 4, 3, 2, 1}, WantImages: 20,
-	}, { // Test 1: Repeats and positions off the list go, and the list fills the rest in order.
-		In: testScouted(9, 9, 0, 21, -1, 2), WantKeep: []int{9, 2, 1, 3, 4, 5}, WantImages: 20,
-	}, { // Test 2: More than six picks are cut.
-		In: testScouted(1, 2, 3, 4, 5, 6, 7), WantKeep: []int{1, 2, 3, 4, 5, 6}, WantImages: 20,
+	}{{ // Test 0: Four good picks stay as given.
+		In: testScouted(4, 3, 2, 1), WantKeep: []int{4, 3, 2, 1}, WantImages: 12,
+	}, { // Test 1: Repeats and positions off the list go, and nothing fills their places.
+		In: testScouted(9, 9, 0, 21, -1, 2), WantKeep: []int{9, 2}, WantImages: 12,
+	}, { // Test 2: More than four picks are cut.
+		In: testScouted(1, 2, 3, 4, 5, 6, 7), WantKeep: []int{1, 2, 3, 4}, WantImages: 12,
 	}, { // Test 3: An incomplete image goes, and the picks after it still point at their images.
-		In: blankSecond, WantKeep: []int{2, 3, 1, 4, 5, 6}, WantImages: 19,
+		In: blankSecond, WantKeep: []int{2, 3}, WantImages: 11,
 	}, { // Test 4: An image with an unknown move goes.
-		In: badMove, WantKeep: []int{1, 2, 3, 4, 5, 6}, WantImages: 19,
+		In: badMove, WantKeep: []int{1, 2, 3}, WantImages: 11,
 	}, { // Test 5: Preferred worlds are kept first, even when the scout did not pick them.
-		In: testScouted(1, 2, 3, 4, 5, 6), Preferred: []string{"WORLD12", "world3"},
-		WantKeep: []int{12, 3, 1, 2, 4, 5}, WantImages: 20,
+		In: testScouted(1, 2, 3, 4), Preferred: []string{"WORLD12", "world3"},
+		WantKeep: []int{12, 3, 1, 2}, WantImages: 12,
 	}, { // Test 6: A preferred world with no image is a soft flaw.
-		In: testScouted(1, 2, 3, 4, 5, 6), Preferred: []string{"boats"},
-		WantKeep: []int{1, 2, 3, 4, 5, 6}, WantImages: 20,
+		In: testScouted(1, 2, 3, 4), Preferred: []string{"boats"},
+		WantKeep: []int{1, 2, 3, 4}, WantImages: 12,
 		WantSoft: []string{`no image has the world "boats", exactly as written`},
 	}, { // Test 7: Too few images is a hard flaw.
-		In: short, WantKeep: []int{1, 2, 3, 4, 5, 6}, WantImages: 11,
-		WantHard: []string{"images needs twenty complete entries, got 11"},
+		In: short, WantKeep: []int{1, 2, 3, 4}, WantImages: 5,
+		WantHard: []string{"images needs ten complete entries, got 5"},
+	}, { // Test 8: Keeping no image is allowed.
+		In: none, WantKeep: []int{}, WantImages: 12,
+	}, { // Test 9: Every image from a preferred world is kept, past four.
+		In: testScouted(1), Preferred: []string{"world7", "world8", "world9", "world10", "world11"},
+		WantKeep: []int{7, 8, 9, 10, 11}, WantImages: 12,
+	}, { // Test 10: An image that does not say the same act goes.
+		In: noAct, WantKeep: []int{1, 2, 3}, WantImages: 11,
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
@@ -189,6 +200,33 @@ func TestCleanCandidate(t *testing.T) {
 	}
 }
 
+// TestHearingNamed checks when a line's own words count as naming the real situation.
+func TestHearingNamed(t *testing.T) {
+	t.Parallel()
+	const line = "We can’t trust the  tests. That's a stopped clock."
+	tests := []struct {
+		Names string
+		Want  bool
+	}{
+		{Names: "the tests", Want: true},                 // Test 0: Words from the line.
+		{Names: "\"The tests.\"", Want: true},            // Test 1: Case, spacing, and outer marks do not matter.
+		{Names: "can't trust", Want: true},               // Test 2: A curly apostrophe matches a straight one.
+		{Names: "", Want: false},                         // Test 3: No words.
+		{Names: "...", Want: false},                      // Test 4: Punctuation alone is no words.
+		{Names: "the build", Want: false},                // Test 5: Words that are not in the line.
+		{Names: "We can't trust; the tests", Want: true}, // Test 6: Words from two places.
+		{Names: "the tests ... the build", Want: false},  // Test 7: One of two is not in the line.
+	}
+	for testNum, test := range tests {
+		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
+			t.Parallel()
+			if got := (Hearing{Names: test.Names}).named(line); got != test.Want {
+				t.Errorf("named(%q) = %t, want %t", test.Names, got, test.Want)
+			}
+		})
+	}
+}
+
 // TestTeachingOpener checks which lines open like a lesson.
 func TestTeachingOpener(t *testing.T) {
 	t.Parallel()
@@ -233,8 +271,14 @@ func TestCleanVerdict(t *testing.T) {
 		WantProblem string
 		WantPassed  bool
 	}{{ // Test 0: A conclusion and no failures passes, even with a problem listed.
-		In:         Verdict{Conclusion: " act ", Problems: []string{" minor ", ""}, Fix: " cut it "},
-		WantResult: Verdict{Conclusion: "act", Problems: []string{"minor"}, Fix: "cut it"},
+		In: Verdict{
+			Conclusion: " act ",
+			Problems:   []string{" minor ", ""}, Fix: " cut it ",
+		},
+		WantResult: Verdict{
+			Conclusion: "act",
+			Problems:   []string{"minor"}, Fix: "cut it",
+		},
 		WantPassed: true,
 	}, { // Test 1: Repeated failures count once.
 		In:         Verdict{Conclusion: "act", Fails: []Fail{FailBorrowed, FailBorrowed}},

@@ -18,7 +18,7 @@ import (
 )
 
 // gateWorkers caps how many yardstick calls run at once.
-const gateWorkers = 4
+const gateWorkers = 8
 
 // gateRuns is how many times the gate judges each scored line. The majority decides.
 const gateRuns = 3
@@ -298,7 +298,8 @@ func reportLine(w io.Writer, r tasted) {
 	}
 	for i, v := range r.Verdicts {
 		if i < len(r.Heard) {
-			fmt.Fprintf(w, "         heard %q, doing wrong %q\n", r.Heard[i].About, r.Heard[i].Wrong)
+			fmt.Fprintf(w, "         heard %q, doing wrong %q, named by %q\n",
+				r.Heard[i].About, r.Heard[i].Wrong, r.Heard[i].Names)
 		}
 		names := make([]string, len(v.Fails))
 		for i, f := range v.Fails {
