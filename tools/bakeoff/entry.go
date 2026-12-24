@@ -153,7 +153,7 @@ func (e *entry) setExpect(value string) error {
 	case expectFail:
 		for _, name := range strings.Split(rest, ",") {
 			f := engine.Fail(strings.TrimSpace(name))
-			if f != retiredSameProblem && !slices.Contains(f.Enum(), string(f)) {
+			if f != retiredSameProblem && f != engine.FailSameThing && !slices.Contains(f.Enum(), string(f)) {
 				return fmt.Errorf("unknown reason %q", f)
 			}
 			e.Reasons = append(e.Reasons, f)

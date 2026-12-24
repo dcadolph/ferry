@@ -62,7 +62,7 @@ func (f *flaws) require(name, value string) {
 // it.
 func cleanSkeleton(s *Skeleton) flaws {
 	trimEach(&s.Constraint, &s.Tradeoff, &s.CostOfInaction, &s.Decision, &s.Point,
-		&s.Belief, &s.Act, &s.Undoes, &s.Turn, &s.Stakes)
+		&s.Belief, &s.Act, &s.IgnoredThing, &s.Undoes, &s.Turn, &s.Stakes)
 	s.Chain = trimAll(s.Chain)
 	players := make([]Player, 0, len(s.Players))
 	for _, p := range s.Players {
@@ -89,6 +89,9 @@ func cleanSkeleton(s *Skeleton) flaws {
 	f.require("undoes", s.Undoes)
 	f.require("turn", s.Turn)
 	f.require("stakes", s.Stakes)
+	if s.IgnoredIsWarning && s.IgnoredThing == "" {
+		f.soft = append(f.soft, "ignored_is_warning is true and ignored_thing is empty")
+	}
 	if len(s.Moves) == 0 {
 		f.hard = append(f.hard, "moves needs one or two of the listed moves")
 	}
@@ -105,14 +108,16 @@ func cleanSkeleton(s *Skeleton) flaws {
 // cleanScouted trims s, drops incomplete images, and settles Keep: an image for each preferred
 // world first, whether or not the scout picked it, and then the scout's own picks, up to mostKept
 // different positions or one for each preferred world, whichever is more. Keep ends up empty when
-// the scout picked nothing. It returns what is wrong with s. A preferred world with no image is a
-// soft flaw.
-func cleanScouted(s *Scouted, preferred []string) flaws {
+// the scout picked nothing. With noWarnings set, an image built on a warning is never kept, and
+// nothing takes its place. It returns what is wrong with s. A preferred world with no image to keep
+// is a soft flaw.
+func cleanScouted(s *Scouted, preferred []string, noWarnings bool) flaws {
 	moved := make(map[int]int, len(s.Images))
 	images := make([]Image, 0, len(s.Images))
 	for i, img := range s.Images {
 		img.World = util.CollapseSpace(img.World)
 		trimEach(&img.Scene, &img.SameAct, &img.Mechanism)
+		img.PictureWarning = warningName(img.PictureWarning)
 		if slices.Contains([]string{img.World, img.Scene, img.SameAct, img.Mechanism}, "") ||
 			!img.Move.known() {
 			continue
@@ -122,15 +127,19 @@ func cleanScouted(s *Scouted, preferred []string) flaws {
 	}
 	s.Images = images
 
+	barred := func(pos int) bool { return noWarnings && images[pos-1].PictureWarning != "" }
 	picks := make([]int, 0, len(images))
 	for _, pos := range s.Keep {
 		if to, ok := moved[pos]; ok {
 			picks = append(picks, to)
 		}
 	}
+	picks = slices.DeleteFunc(picks, barred)
 	all := slices.Clone(picks)
 	for i := range images {
-		all = append(all, i+1)
+		if !barred(i + 1) {
+			all = append(all, i+1)
+		}
 	}
 	var f flaws
 	var named []int
@@ -214,32 +223,66 @@ func cleanHearing(h *Hearing) flaws {
 	return f
 }
 
-// named reports whether h holds words from line that name the real situation. Case, spacing,
-// curly quotes, and punctuation around the words do not matter. Words taken from several places,
-// split by a semicolon, an ellipsis, or a line break, each have to be in line.
+// named reports whether h holds words from line that name the real situation. Words taken from
+// several places each have to be in line.
 func (h Hearing) named(line string) bool {
+	parts := quotes(h.Names)
+	return len(parts) > 0 && !slices.ContainsFunc(parts, func(words string) bool {
+		return !holds(line, words)
+	})
+}
+
+// quotes splits words copied from a line at each semicolon, ellipsis, and line break, and returns
+// the parts without the punctuation around them. Parts with no letter or digit are left out.
+func quotes(words string) []string {
+	edge := func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }
+	var out []string
+	for part := range strings.SplitSeq(
+		strings.NewReplacer("...", ";", "…", ";", "\n", ";").Replace(words), ";") {
+		if part = strings.TrimFunc(part, edge); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+// holds reports whether line contains words. Case, spacing, and curly quotes do not matter.
+func holds(line, words string) bool {
 	plain := func(s string) string {
 		s = strings.NewReplacer("’", "'", "‘", "'", "“", `"`, "”", `"`).Replace(s)
 		return strings.ToLower(util.CollapseSpace(s))
 	}
-	edge := func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }
-	found := false
-	for _, words := range strings.Split(strings.NewReplacer("...", ";", "…", ";", "\n", ";").Replace(h.Names), ";") {
-		if words = strings.TrimFunc(plain(words), edge); words == "" {
-			continue
-		}
-		if !strings.Contains(plain(line), words) {
-			return false
-		}
-		found = true
+	return strings.Contains(plain(line), plain(words))
+}
+
+// warningName returns the name of a warning trimmed, or "" when it is only a word for there being
+// none.
+func warningName(s string) string {
+	s = strings.TrimSpace(s)
+	switch strings.ToLower(strings.Trim(s, ".\"'()")) {
+	case "", "none", "empty", "n/a":
+		return ""
 	}
-	return found
+	return s
 }
 
 // blames reports whether h took the people for knowing what they did when the harm happened, and s
 // says they did not. Any other pair of answers is fine.
 func (h Hearing) blames(s Skeleton) bool {
 	return h.Knew == KnewYes && s.Knew == KnewNo
+}
+
+// spokenWarns reports whether the only thing wrong with c is a warning that its spoken version has
+// and its one-liner does not.
+func (v Verdict) spokenWarns(c Candidate) bool {
+	if !slices.Equal(v.Fails, []Fail{FailSameThing}) {
+		return false
+	}
+	parts := quotes(v.PictureWarning)
+	in := func(line string) bool {
+		return slices.ContainsFunc(parts, func(words string) bool { return holds(line, words) })
+	}
+	return in(c.Spoken) && !in(c.OneLiner)
 }
 
 // checkText adds what is wrong with the three parts every line has, plain or not.
@@ -294,12 +337,20 @@ func wordCount(text string) int {
 	return n
 }
 
-// cleanVerdict trims v, drops repeated failures, and returns what is wrong with it. A verdict
-// with no conclusion, or with a failure ferry does not know, cannot be used.
-func cleanVerdict(v *Verdict) flaws {
+// cleanVerdict trims v, the verdict on c, drops repeated failures, and returns what is wrong with
+// it. A verdict with no conclusion, or with a failure the gate was not offered, cannot be used. A
+// warning quoted in words that c does not hold is a soft flaw.
+func cleanVerdict(v *Verdict, c Candidate) flaws {
 	trimEach(&v.Conclusion, &v.Fix)
+	v.PictureWarning = warningName(v.PictureWarning)
 	v.Problems = trimAll(v.Problems)
 	var f flaws
+	for _, words := range quotes(v.PictureWarning) {
+		if !holds(c.OneLiner, words) && !holds(c.Spoken, words) {
+			f.soft = append(f.soft, fmt.Sprintf(
+				"picture_warning has %q, which is not in the line: copy its exact words", words))
+		}
+	}
 	f.require("conclusion", v.Conclusion)
 	fails := make([]Fail, 0, len(v.Fails))
 	for _, x := range v.Fails {

@@ -113,14 +113,15 @@ func TestReplySchemaOrder(t *testing.T) {
 		In: Skeleton{},
 		WantOrder: []string{
 			"players", "constraint", "tradeoff", "cost_of_inaction", "decision", "point",
-			"belief", "act", "undoes", "knew", "turn", "stakes", "moves", "causal_chain",
+			"belief", "act", "ignored_thing", "ignored_is_warning", "undoes", "knew", "turn", "stakes",
+			"moves", "causal_chain",
 		},
 	}, { // Test 1: A draft writes its lines before the parts drawn from them.
 		In:        Candidate{},
 		WantOrder: []string{"world", "move", "one_liner", "spoken", "mappings", "breaks_down"},
 	}, { // Test 2: A verdict says what the listener concludes before it decides.
 		In:        Verdict{},
-		WantOrder: []string{"conclusion", "fails", "problems", "fix"},
+		WantOrder: []string{"conclusion", "picture_warning", "fails", "problems", "fix"},
 	}, { // Test 3: A scout lists its images before it picks.
 		In: Scouted{}, WantOrder: []string{"images", "keep"},
 	}}

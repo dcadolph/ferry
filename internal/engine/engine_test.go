@@ -1123,3 +1123,153 @@ func TestGateKnew(t *testing.T) {
 		})
 	}
 }
+
+// TestGateSameThing checks that a picture of a warning fails only when the thing people ignore is a
+// warning too, that a warning in words the line does not hold is asked about once more, and that a
+// spoken version that fails alone is reworded once.
+func TestGateSameThing(t *testing.T) {
+	t.Parallel()
+	const (
+		siren = "We rerun the check. That's muting a siren."
+		plain = "We rerun the check. That's hanging up on a friend."
+	)
+	says := func(warning string, fails ...Fail) Verdict {
+		v := Verdict{Conclusion: "fix it", PictureWarning: warning, Fails: fails}
+		if len(fails) > 0 {
+			v.Problems = []string{"it scolds"}
+		}
+		return v
+	}
+	same := []Fail{FailSameThing}
+	tests := []struct {
+		// Warning is whether the thing people ignore is a warning.
+		Warning          bool
+		OneLiner, Spoken string
+		// Gate holds the gate's replies in order. The last one repeats.
+		Gate []Verdict
+		// Reworded is the spoken version the model gives when it is asked for one.
+		Reworded   string
+		WantFails  []Fail
+		WantSpoken string
+		WantGates  int
+		WantReword int
+	}{{ // Test 0: A warning for a warning.
+		Warning: true, OneLiner: siren, Spoken: siren, Gate: []Verdict{says("a siren")},
+		WantFails: same, WantSpoken: siren, WantGates: 1,
+	}, { // Test 1: A warning is fine when the problem is not about one.
+		OneLiner: siren, Spoken: siren, Gate: []Verdict{says("a siren")},
+		WantSpoken: siren, WantGates: 1,
+	}, { // Test 2: So is any other picture when the problem is about one.
+		Warning: true, OneLiner: plain, Spoken: plain, Gate: []Verdict{says("")},
+		WantSpoken: plain, WantGates: 1,
+	}, { // Test 3: Words that are not in the line are asked about once more.
+		Warning: true, OneLiner: plain, Spoken: plain, Gate: []Verdict{says("smoke alarm"), says("")},
+		WantSpoken: plain, WantGates: 2,
+	}, { // Test 4: The spoken version alone is reworded, and the line passes.
+		Warning: true, OneLiner: plain, Spoken: siren, Gate: []Verdict{says("a siren"), says("")},
+		Reworded: "The new wording.", WantSpoken: "The new wording.", WantGates: 2, WantReword: 1,
+	}, { // Test 5: It is reworded only once.
+		Warning: true, OneLiner: plain, Spoken: siren, Gate: []Verdict{says("a siren")},
+		Reworded: "Still a siren.", WantFails: same, WantSpoken: "Still a siren.",
+		WantGates: 2, WantReword: 1,
+	}, { // Test 6: The same wording again is not checked again.
+		Warning: true, OneLiner: plain, Spoken: siren, Gate: []Verdict{says("a siren")},
+		Reworded: siren, WantFails: same, WantSpoken: siren, WantGates: 1, WantReword: 1,
+	}, { // Test 7: A line with another failure is not reworded.
+		Warning: true, OneLiner: plain, Spoken: siren,
+		Gate:      []Verdict{says("a siren", FailTalksDown)},
+		WantFails: []Fail{FailTalksDown, FailSameThing}, WantSpoken: siren, WantGates: 1,
+	}}
+	for testNum, test := range tests {
+		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
+			t.Parallel()
+			var gates, rewords int
+			e := New(CompleterFunc(func(_ context.Context, req Request) (string, error) {
+				switch req.Step {
+				case StepHear:
+					return toJSON(Hearing{About: "a check", Wrong: "they rerun it", Names: "the check"}), nil
+				case StepSharpen:
+					rewords++
+					if !strings.Contains(req.Prompt, `Its picture is a warning: "a siren"`) {
+						t.Errorf("reword prompt does not name the warning:\n%s", req.Prompt)
+					}
+					c := testCandidate("sea")
+					c.OneLiner, c.Spoken = "Another one-liner.", test.Reworded
+					return toJSON(c), nil
+				default:
+					gates++
+					if strings.Contains(req.Prompt, "same_thing") {
+						t.Error("the gate prompt gives away the failure code decides")
+					}
+					return toJSON(test.Gate[min(gates, len(test.Gate))-1]), nil
+				}
+			}))
+			sk := testSkeleton()
+			sk.IgnoredThing, sk.IgnoredIsWarning = "the check", test.Warning
+			c := testCandidate("sea")
+			c.OneLiner, c.Spoken = test.OneLiner, test.Spoken
+			got, err := e.Gate(t.Context(), Input{Summary: testSummary}, sk, c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(test.WantFails, got.Verdict.Fails, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("fails mismatch (-want +got):\n%s", diff)
+			}
+			c.Spoken = test.WantSpoken
+			if diff := cmp.Diff(c, got.Candidate); diff != "" {
+				t.Errorf("candidate mismatch (-want +got):\n%s", diff)
+			}
+			if gates != test.WantGates || rewords != test.WantReword {
+				t.Errorf("got %d gate calls and %d rewords, want %d and %d",
+					gates, rewords, test.WantGates, test.WantReword)
+			}
+		})
+	}
+}
+
+// TestRunNoWarnings checks a run whose every image is a warning, for a problem that is about one: no
+// comparison is drafted, and the plain lines are the result.
+func TestRunNoWarnings(t *testing.T) {
+	t.Parallel()
+	sk := testSkeleton()
+	sk.IgnoredThing, sk.IgnoredIsWarning = "the failure", true
+	found := testScouted()
+	for i := range found.Images {
+		found.Images[i].PictureWarning = "siren"
+	}
+	model := newTestModel(testScript(map[string][]testReply{
+		"skeleton": says(sk), "scout": says(found), "gate/": says(testPass()),
+		"judge/*": {{From: func(req Request) string {
+			return toJSON(testRanking(req.Prompt, "patch", "release"))
+		}}},
+	}))
+	res, err := New(model).Run(t.Context(), Input{Summary: testSummary})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Finalists) != 2 || !res.Finalists[0].Candidate.Plain() {
+		t.Errorf("got %v, want the two plain lines", finalistLines(res.Finalists))
+	}
+	if got := comparedLines(res.Checked); len(got) != 0 {
+		t.Errorf("drafted %v, want nothing", got)
+	}
+	if !strings.Contains(model.prompts["scout"][0], "already a warning: the failure.") {
+		t.Errorf("the scout was not told the rule:\n%s", model.prompts["scout"][0])
+	}
+}
+
+// TestOldResult checks that a result saved before warnings were recorded still loads.
+func TestOldResult(t *testing.T) {
+	t.Parallel()
+	const old = `{"finalists":[],"skeleton":{"act":"rerun it","undoes":"trust"},` +
+		`"scouted":[{"images":[{"world":"sea","scene":"A tide."}],"keep":[1]}],` +
+		`"checked":[{"candidate":{"one_liner":"It leaks."},"verdict":{"conclusion":"fix it"}}]}`
+	var res Result
+	if err := json.Unmarshal([]byte(old), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Skeleton.Act != "rerun it" || res.Skeleton.IgnoredIsWarning ||
+		res.Scouted[0].Images[0].PictureWarning != "" || !res.Checked[0].Verdict.Passed() {
+		t.Errorf("got %+v, want the old fields and no warnings", res)
+	}
+}

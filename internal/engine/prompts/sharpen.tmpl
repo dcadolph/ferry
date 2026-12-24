@@ -1,4 +1,11 @@
+{{if .SpokenWarning -}}
+Only the spoken version of this line has to change. Its picture is a warning: "{{.SpokenWarning}}". The
+real problem is already about a warning people ignore, so another warning says nothing new. Write the
+spoken version again with no alarm, siren, warning light, or other warning in its picture. Return
+everything else unchanged.
+{{- else -}}
 This line was picked. Make it as plain and as strong as it can be.
+{{- end}}
 
 <summary>
 {{.Summary}}

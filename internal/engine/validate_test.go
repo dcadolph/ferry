@@ -21,10 +21,13 @@ func TestCleanSkeleton(t *testing.T) {
 	messy.Moves = []Move{MoveTrap, "sermon", MoveTrap, MoveSmallAsk, MoveBind}
 	oneLink := testSkeleton()
 	oneLink.Chain = oneLink.Chain[:1]
+	noThing := testSkeleton()
+	noThing.IgnoredIsWarning = true
 	tests := []struct {
 		In          Skeleton
 		WantResult  Skeleton
 		WantProblem string
+		WantSoft    bool
 	}{{ // Test 0: A messy but usable skeleton is trimmed, and its moves are cut to two known ones.
 		In: messy, WantResult: testSkeleton(),
 	}, { // Test 1: An empty skeleton names every missing part.
@@ -37,6 +40,9 @@ func TestCleanSkeleton(t *testing.T) {
 	}, { // Test 2: A one-link chain is not enough.
 		In: oneLink, WantResult: oneLink,
 		WantProblem: "causal_chain needs at least 2 links, got 1",
+	}, { // Test 3: A warning that is not named is worth a retry.
+		In: noThing, WantResult: noThing, WantSoft: true,
+		WantProblem: "ignored_is_warning is true and ignored_thing is empty",
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
@@ -46,8 +52,8 @@ func TestCleanSkeleton(t *testing.T) {
 			if diff := cmp.Diff(test.WantProblem, f.text()); diff != "" {
 				t.Errorf("problem mismatch (-want +got):\n%s", diff)
 			}
-			if len(f.soft) > 0 {
-				t.Errorf("soft flaws %q, want none", f.soft)
+			if diff := cmp.Diff(test.WantSoft, len(f.soft) > 0); diff != "" {
+				t.Errorf("soft flaws mismatch (-want +got):\n%s", diff)
 			}
 			if diff := cmp.Diff(test.WantResult, got, cmpopts.EquateEmpty()); diff != "" {
 				t.Errorf("skeleton mismatch (-want +got):\n%s", diff)
@@ -68,11 +74,19 @@ func TestCleanScouted(t *testing.T) {
 	none.Keep = nil
 	noAct := testScouted()
 	noAct.Images[0].SameAct = " "
+	alarms := testScouted(1, 2, 3, 4, 5, 6)
+	alarms.Images[0].PictureWarning, alarms.Images[2].PictureWarning = "smoke alarm", "siren"
+	alarms.Images[3].PictureWarning = "None."
+	allAlarms := testScouted()
+	for i := range allAlarms.Images {
+		allAlarms.Images[i].PictureWarning = "siren"
+	}
 	short := testScouted()
 	short.Images = short.Images[:5]
 	tests := []struct {
 		In         Scouted
 		Preferred  []string
+		NoWarnings bool
 		WantKeep   []int
 		WantImages int
 		WantHard   []string
@@ -104,12 +118,23 @@ func TestCleanScouted(t *testing.T) {
 		WantKeep: []int{7, 8, 9, 10, 11}, WantImages: 12,
 	}, { // Test 10: An image that does not say the same act goes.
 		In: noAct, WantKeep: []int{1, 2, 3}, WantImages: 11,
+	}, { // Test 11: Warning pictures go before the limit is applied, and nothing takes their place.
+		In: alarms, NoWarnings: true, WantKeep: []int{2, 4, 5, 6}, WantImages: 12,
+	}, { // Test 12: Warning pictures stay when the real problem is not about a warning.
+		In: alarms, WantKeep: []int{1, 2, 3, 4}, WantImages: 12,
+	}, { // Test 13: Every picture may go.
+		In: allAlarms, NoWarnings: true, WantKeep: []int{}, WantImages: 12,
+	}, { // Test 14: A preferred world with only warning pictures counts as one with no image.
+		In: alarms, Preferred: []string{"world3"}, NoWarnings: true,
+		WantKeep: []int{2, 4, 5, 6}, WantImages: 12,
+		WantSoft: []string{`no image has the world "world3", exactly as written`},
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
 			t.Parallel()
 			got := test.In
-			f := cleanScouted(&got, test.Preferred)
+			got.Images = slices.Clone(got.Images)
+			f := cleanScouted(&got, test.Preferred, test.NoWarnings)
 			empty := cmpopts.EquateEmpty()
 			if diff := cmp.Diff(test.WantKeep, got.Keep); diff != "" {
 				t.Errorf("keep mismatch (-want +got):\n%s", diff)
@@ -290,12 +315,30 @@ func TestCleanVerdict(t *testing.T) {
 		WantResult:  Verdict{Conclusion: "act"},
 		WantProblem: `fails holds "dull", which is not a listed failure`,
 		WantPassed:  true,
+	}, { // Test 4: The gate may not give the failure that code decides.
+		In:          Verdict{Conclusion: "act", Fails: []Fail{FailSameThing}},
+		WantResult:  Verdict{Conclusion: "act"},
+		WantProblem: `fails holds "same_thing", which is not a listed failure`,
+		WantPassed:  true,
+	}, { // Test 5: A warning quoted from both versions, in any case.
+		In:         Verdict{Conclusion: "act", PictureWarning: " The Siren; bell "},
+		WantResult: Verdict{Conclusion: "act", PictureWarning: "The Siren; bell"},
+		WantPassed: true,
+	}, { // Test 6: A warning in words the line does not hold.
+		In:          Verdict{Conclusion: "act", PictureWarning: "smoke alarm"},
+		WantResult:  Verdict{Conclusion: "act", PictureWarning: "smoke alarm"},
+		WantProblem: `picture_warning has "smoke alarm", which is not in the line: copy its exact words`,
+		WantPassed:  true,
+	}, { // Test 7: A word for no warning is no warning.
+		In:         Verdict{Conclusion: "act", PictureWarning: "(none)"},
+		WantResult: Verdict{Conclusion: "act"},
+		WantPassed: true,
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
 			t.Parallel()
 			got := test.In
-			f := cleanVerdict(&got)
+			f := cleanVerdict(&got, Candidate{OneLiner: "We silence the siren.", Spoken: "The bell rings."})
 			if diff := cmp.Diff(test.WantProblem, f.text()); diff != "" {
 				t.Errorf("problem mismatch (-want +got):\n%s", diff)
 			}

@@ -79,6 +79,10 @@ type Skeleton struct {
 	Belief string `json:"belief" desc:"What the listener believes that makes the wrong choice feel fine."`
 	// Act is what people here actually do, with the reason it feels fine.
 	Act string `json:"act" desc:"What people here do and why it feels fine. A verb phrase, never a noun."`
+	// IgnoredThing is what people ignore, silence, clear, or rerun. It is empty when there is none.
+	IgnoredThing string `json:"ignored_thing" desc:"What people ignore, silence, or rerun, or empty."`
+	// IgnoredIsWarning is whether the job of IgnoredThing is to tell people something is wrong.
+	IgnoredIsWarning bool `json:"ignored_is_warning" desc:"True if its job is to say something is wrong."`
 	// Undoes is what doing that quietly takes away.
 	Undoes string `json:"undoes" desc:"What doing that quietly takes away. One sentence."`
 	// Knew is whether the people knew, when the harm happened, that they were causing it.
@@ -111,6 +115,8 @@ type Image struct {
 	SameAct string `json:"same_act" desc:"What they do, with the real act's verb or a true synonym."`
 	// Mechanism is what in the scene forces the listener to the turn.
 	Mechanism string `json:"mechanism" desc:"What in the scene forces the listener to the turn."`
+	// PictureWarning names the warning in the scene. It is empty when there is none.
+	PictureWarning string `json:"picture_warning" desc:"The warning in the scene, in a word or two, or empty."`
 	// Move is what a line from this scene would do to the listener.
 	Move Move `json:"move" desc:"The move this image makes."`
 }
@@ -199,6 +205,9 @@ type Verdict struct {
 	// Conclusion is what a listener would conclude in the first few seconds. It is empty only
 	// when the gate gave no verdict.
 	Conclusion string `json:"conclusion" desc:"What the listener concludes at once, in one sentence."`
+	// PictureWarning holds the words of the line that name a warning in its picture, copied
+	// exactly. It is empty when the picture has none.
+	PictureWarning string `json:"picture_warning" desc:"Exact words naming a warning in the picture, or empty."`
 	// Fails lists each reason the comparison is not safe to say.
 	Fails []Fail `json:"fails" desc:"Every failure that is true. Empty when it is safe to say."`
 	// Problems says what a real listener would wrongly think or feel, one sentence per failure.

@@ -38,6 +38,17 @@ with the same verb as the real act or a true synonym of it. If you have to stret
 it fit, the image compares things and not acts, so replace it. The mechanism is the reason it works:
 what in the scene forces the listener to the turn.
 
+For each image also give the picture warning: the warning in the scene, named in a word or two, or
+empty when it has none. A warning is anything whose job is to tell people something is wrong: a smoke,
+carbon monoxide, car, or burglar alarm, a siren, a dashboard light, a beeping monitor, a warning
+label, a person shouting a warning, the boy who cried wolf. An inspector, a witness signing, a
+bathroom scale, a prescription, and a doctor are not warnings. They judge, record, measure, or treat.
+{{- if .Skeleton.IgnoredIsWarning}}
+
+What people ignore here is already a warning{{with .Skeleton.IgnoredThing}}: {{.}}{{end}}. A picture of another warning says nothing
+new about it, so list no image built on one. Any that you list is thrown away.
+{{- end}}
+
 Each scene is something that anyone alive has done, seen done, or feared.
 
 Leave out anything that has to be recognized or explained: films, books, famous events, famous

@@ -18,6 +18,8 @@ const (
 	unnamedProblem = "Someone who hears only the one-liner cannot tell what it is about."
 	// blamedProblem is what is wrong with a line that makes honest people sound as if they knew.
 	blamedProblem = "Someone who hears only the one-liner would think these people knew what they were doing."
+	// sameThingProblem is what is wrong with a picture of a warning for a warning people ignore.
+	sameThingProblem = "The picture is another warning, so it says nothing new about this one."
 	// alphabet holds the labels for judged drafts. A second round runs only when nothing has
 	// passed, so the most a run judges is two lines more than MaxWorlds, and two calls over them
 	// use 16 letters.
@@ -168,7 +170,7 @@ func (r *run) scout(ctx context.Context, round int, preferred, tried []string, r
 	data := r.data()
 	data.Preferred, data.Tried = preferred, tried
 	found, soft, err := ask(ctx, r, StepScout, data, func(s *Scouted) flaws {
-		return cleanScouted(s, preferred)
+		return cleanScouted(s, preferred, data.Skeleton.IgnoredIsWarning)
 	})
 	if err != nil {
 		r.failed(ev, err)
@@ -226,6 +228,8 @@ func (r *run) hear(ctx context.Context, round, item int, c Candidate) (Hearing, 
 // and StepRecheck for a sharpened line. A call that fails leaves the conclusion empty and names
 // the failure as the only problem. A line whose own words do not name the real situation drifts, and
 // one that makes honest people sound as if they knew leaves a false belief, whatever the gate says.
+// When the spoken version alone puts one warning in place of another, it is reworded once and the
+// gate decides again.
 func (r *run) gate(ctx context.Context, step Step, round, item int, c Candidate) (Checked, error) {
 	out := Checked{Candidate: c, Round: round}
 	heard, err := r.hear(ctx, round, item, c)
@@ -235,14 +239,37 @@ func (r *run) gate(ctx context.Context, step Step, round, item int, c Candidate)
 	}
 	out.Hearing = heard
 	ev := Event{Step: step, World: c.Name(), Round: round, Item: item}
-	r.started(ev)
-	data := r.data()
-	data.Candidate, data.Hearing = c, heard
-	v, _, err := ask(ctx, r, step, data, cleanVerdict)
+	v, err := r.decide(ctx, ev, c, heard)
+	if err == nil && v.spokenWarns(c) {
+		r.done(ev, "")
+		if spoken, ok := r.respeak(ctx, ev, c, v.PictureWarning); ok {
+			c.Spoken = spoken
+			out.Candidate = c
+			v, err = r.decide(ctx, ev, c, heard)
+		}
+	}
 	if err != nil {
 		out.Verdict.Problems = []string{"no verdict: " + err.Error()}
 		r.failed(ev, err)
 		return out, err
+	}
+	out.Verdict = v
+	ev.Status, ev.Detail = StatusKept, ""
+	if !v.Passed() {
+		ev.Status, ev.Detail = StatusDropped, v.Reason()
+	}
+	r.emit(ev)
+	return out, nil
+}
+
+// decide makes the gate call that ev describes on c and adds the failures code finds for itself.
+func (r *run) decide(ctx context.Context, ev Event, c Candidate, heard Hearing) (Verdict, error) {
+	r.started(ev)
+	data := r.data()
+	data.Candidate, data.Hearing = c, heard
+	v, _, err := ask(ctx, r, ev.Step, data, func(v *Verdict) flaws { return cleanVerdict(v, c) })
+	if err != nil {
+		return Verdict{}, err
 	}
 	if !heard.named(c.OneLiner) && !slices.Contains(v.Fails, FailDrifts) {
 		v.Fails = append(v.Fails, FailDrifts)
@@ -252,13 +279,28 @@ func (r *run) gate(ctx context.Context, step Step, round, item int, c Candidate)
 		v.Fails = append(v.Fails, FailFalseBelief)
 		v.Problems = append(v.Problems, blamedProblem)
 	}
-	out.Verdict = v
-	ev.Status, ev.Detail = StatusKept, ""
-	if !v.Passed() {
-		ev.Status, ev.Detail = StatusDropped, v.Reason()
+	if data.Skeleton.IgnoredIsWarning && v.PictureWarning != "" {
+		v.Fails = append(v.Fails, FailSameThing)
+		v.Problems = append(v.Problems, sameThingProblem)
 	}
-	r.emit(ev)
-	return out, nil
+	return v, nil
+}
+
+// respeak asks once for a spoken version of c that is not built on warning, the words the gate
+// quoted. Everything else in c stays as it is. It reports false when no new wording came back. The
+// call is reported as drafting, because the best lines are not being sharpened yet.
+func (r *run) respeak(ctx context.Context, ev Event, c Candidate, warning string) (string, bool) {
+	ev.Step = StepDraft
+	r.started(ev)
+	data := r.data()
+	data.Candidate, data.SpokenWarning = c, warning
+	fresh, _, err := r.reword(ctx, data)
+	if err != nil {
+		r.failed(ev, err)
+		return "", false
+	}
+	r.done(ev, "")
+	return fresh.Spoken, fresh.Spoken != c.Spoken
 }
 
 // judgeBoth ranks the drafts that order indexes in checked, in two calls at once. The second
@@ -378,7 +420,7 @@ func (r *run) sharpen(ctx context.Context, item int, draft Checked) Finalist {
 		out.Note = "the sharpened text did not pass its check, so this is the draft that passed: " +
 			recheck.Verdict.Reason()
 	default:
-		out.Candidate, out.Verdict, out.Note = sharp, recheck.Verdict, soft
+		out.Candidate, out.Verdict, out.Note = recheck.Candidate, recheck.Verdict, soft
 	}
 	return out
 }

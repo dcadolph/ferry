@@ -44,6 +44,9 @@ type promptData struct {
 	Hearing Hearing
 	// Verdict is the gate's decision on the comparison being sharpened.
 	Verdict Verdict
+	// SpokenWarning holds the words that built the spoken version on a warning, when that version
+	// alone has to change.
+	SpokenWarning string
 	// Problem says what was wrong with the last reply when a request is retried.
 	Problem string
 }

@@ -87,7 +87,11 @@ const (
 	FailWrongRoom Fail = "wrong_room"
 )
 
-// Enum returns every reason.
+// FailSameThing means the picture is a warning and so is the real thing people ignore. Code adds
+// it. The gate is never offered it, so Enum leaves it out.
+const FailSameThing Fail = "same_thing"
+
+// Enum returns every reason the gate can give.
 func (Fail) Enum() []string {
 	return []string{
 		string(FailWrongEnding), string(FailFalseBelief), string(FailEasyOut),
@@ -101,7 +105,7 @@ func (f Fail) Label() string {
 	return strings.ReplaceAll(string(f), "_", " ")
 }
 
-// known reports whether f is one of the reasons.
+// known reports whether f is one of the reasons the gate can give.
 func (f Fail) known() bool {
 	return slices.Contains(f.Enum(), string(f))
 }
