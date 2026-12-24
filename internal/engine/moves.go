@@ -81,6 +81,8 @@ const (
 	FailTalksDown Fail = "talks_down"
 	// FailNeedsSetup means the audience would not already have the scene in mind.
 	FailNeedsSetup Fail = "needs_setup"
+	// FailMadeUp means the picture depends on something that does not happen in ordinary life.
+	FailMadeUp Fail = "made_up"
 	// FailBorrowed means it is a famous line, a saying, or a stock comparison.
 	FailBorrowed Fail = "borrowed"
 	// FailWrongRoom means it could hurt someone in the audience or cost the speaker respect.
@@ -96,7 +98,7 @@ func (Fail) Enum() []string {
 	return []string{
 		string(FailWrongEnding), string(FailFalseBelief), string(FailEasyOut),
 		string(FailShrinksStakes), string(FailDrifts), string(FailWrongAct), string(FailTalksDown),
-		string(FailNeedsSetup), string(FailBorrowed), string(FailWrongRoom),
+		string(FailNeedsSetup), string(FailMadeUp), string(FailBorrowed), string(FailWrongRoom),
 	}
 }
 

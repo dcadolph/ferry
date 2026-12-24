@@ -132,8 +132,8 @@ takes nine steps.
    conclude. A line is dropped if the stranger could not tell what it was about, if the people in
    the picture are doing something different, if the picture is a warning and so is the thing
    people are really ignoring, if honest people come across as knowing, if it leads to the wrong
-   choice or a false belief, if it makes the loss look small or talks down, or if people have
-   heard it before.
+   choice or a false belief, if it makes the loss look small or talks down, if the picture
+   is something nobody really does, or if people have heard it before.
 7. **Judge.** Two calls rank the plain lines and the comparisons together, the second in the
    opposite order so no line wins by its place in the list. ferry adds up the ranks. The
    best comparison comes first, then the best plain line, then the next comparison. If both calls
