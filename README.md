@@ -162,8 +162,8 @@ three to recheck. A second round runs only when no comparison has passed, and ad
 breaks a rule costs one retry, and a longer version that has to be reworded in the check costs two
 calls.
 
-Three measured runs of one situation on the default model and effort made 30 or 31 calls and cost 66
-or 67 cents each. Yours will vary with the length of the summary and what the checks turn up.
+Seven measured runs of four situations on the default model and effort made 25 to 31 calls and cost 56
+to 71 cents each. Yours will vary with the length of the summary and what the checks turn up.
 
 Most of the cost is the model's thinking, which grows with `--effort`. Lower `--effort` to spend
 less on each call. At `xhigh` and `max`, ferry doubles the room each reply gets, from 16,000 to
