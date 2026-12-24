@@ -158,12 +158,22 @@ three to recheck. A second round runs only when nothing has passed, and adds up 
 breaks a rule costs one retry, and a longer version that has to be reworded in the check costs two
 calls.
 
+Three measured runs of one situation on the default model and effort made 30 or 31 calls and cost 66
+or 67 cents each. Yours will vary with the length of the summary and what the checks turn up.
+
 Most of the cost is the model's thinking, which grows with `--effort`. Lower `--effort` to spend
 less on each call. At `xhigh` and `max`, ferry doubles the room each reply gets, from 16,000 to
 32,000 tokens, since thinking counts against it. A reply that still runs out of room is an
 error that tells you to lower `--effort`.
 
 A run where nothing holds up still prints the drafts it paid for and why each was dropped.
+
+## Known limits
+
+- The same summary can put a different line first each time you run it. Run it again if you want
+  more to choose from, and pick the line you would really say.
+- When only the longer version of a line compares one warning to another, ferry rewords it once.
+  Automated tests cover that step, but it has not come up yet in a real run.
 
 ## Exit codes
 
