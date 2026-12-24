@@ -7,8 +7,7 @@ import (
 	"unicode/utf8"
 )
 
-// finalists is how many comparisons a run offers, and how many drafts have to pass before it
-// stops looking for more.
+// finalists is the most lines a run offers.
 const finalists = 3
 
 // passing returns the indexes of the drafts in checked that passed the gate.
@@ -22,15 +21,16 @@ func passing(checked []Checked) []int {
 	return out
 }
 
-// pick returns the indexes in checked of the drafts to offer, best first, out of the ones that
-// passed. Among comparisons, one from a preferred world comes before any other, earlier preferred
-// worlds first. After that the lowest sum of the judges' ranks wins, then the shorter one-liner,
-// then the earlier draft. With no rankings the order is the order of the drafts, which is the
-// scout's. A comparison goes ahead of a plain line only when every ranking puts it ahead, so
-// rankings that disagree are a tie, and a tie goes to the plain line. With at most two plain lines, a comparison
-// from a preferred world always has a place. The last place goes to the best
-// remaining draft whose move is not shown yet, unless a preferred world has earned it or every
-// move is already shown.
+// pick returns the indexes in checked of the drafts to offer, in the order to show them, out of the
+// ones that passed. The best comparison comes first, then the best plain line, then the next best
+// comparison. A plain line comes first only when no comparison passed.
+//
+// Among comparisons, one from a preferred world comes before any other, earlier preferred worlds
+// first. After that the lowest sum of the judges' ranks wins, then the shorter one-liner, then the
+// earlier draft. With no rankings the order is the order of the drafts, which is the scout's. The
+// last place goes to the best remaining comparison whose move is not shown yet, unless a preferred
+// world has earned it or every move is already shown. With no comparison left to fill it, it goes
+// to the other plain line.
 func pick(checked []Checked, judged []Judged, preferred []string) []int {
 	order := passing(checked)
 	sum := map[int]int{}
@@ -62,28 +62,6 @@ func pick(checked []Checked, judged []Judged, preferred []string) []int {
 			cmp.Compare(a, b),
 		)
 	})
-	order = placePlain(checked, order, judged)
-	if len(order) <= finalists {
-		return order
-	}
-	top, rest := order[:finalists-1], order[finalists-1:]
-	last := rest[0]
-	if preference(last) == len(preferred) {
-		fresh := slices.IndexFunc(rest, func(i int) bool {
-			return !slices.ContainsFunc(top, func(t int) bool {
-				return checked[t].Candidate.Move == checked[i].Candidate.Move
-			})
-		})
-		if fresh >= 0 {
-			last = rest[fresh]
-		}
-	}
-	return append(slices.Clone(top), last)
-}
-
-// placePlain returns order with each comparison placed after every plain line it did not beat. The
-// comparisons keep their own order, and so do the plain lines placed ahead of the same comparison.
-func placePlain(checked []Checked, order []int, judged []Judged) []int {
 	var plain, compared []int
 	for _, i := range order {
 		if checked[i].Candidate.Plain() {
@@ -92,19 +70,31 @@ func placePlain(checked []Checked, order []int, judged []Judged) []int {
 			compared = append(compared, i)
 		}
 	}
-	out := make([]int, 0, len(order))
-	for _, c := range compared {
-		var beaten []int
-		for _, p := range plain {
-			if beats(judged, c, p) {
-				beaten = append(beaten, p)
-			} else {
-				out = append(out, p)
-			}
-		}
-		out, plain = append(out, c), beaten
+	if len(compared) == 0 {
+		return plain[:min(len(plain), finalists)]
 	}
-	return append(out, plain...)
+	out, rest := []int{compared[0]}, compared[1:]
+	switch {
+	case len(plain) > 0:
+		out, plain = append(out, plain[0]), plain[1:]
+	case len(rest) > 0:
+		out, rest = append(out, rest[0]), rest[1:]
+	}
+	if len(rest) == 0 {
+		return append(out, plain[:min(len(plain), finalists-len(out))]...)
+	}
+	last := rest[0]
+	if preference(last) == len(preferred) {
+		fresh := slices.IndexFunc(rest, func(i int) bool {
+			return !slices.ContainsFunc(out, func(shown int) bool {
+				return checked[shown].Candidate.Move == checked[i].Candidate.Move
+			})
+		})
+		if fresh >= 0 {
+			last = rest[fresh]
+		}
+	}
+	return append(out, last)
 }
 
 // beats reports whether every ranking puts draft a ahead of draft b. With no rankings nothing beats
@@ -118,15 +108,18 @@ func beats(judged []Judged, a, b int) bool {
 	})
 }
 
-// plainWon reports whether a plain line comes first in picked because it is stronger than every
-// comparison in res. It is false when comparisons passed and no judge ranked them.
-func plainWon(picked []int, res Result) bool {
-	if len(picked) == 0 || !res.Checked[picked[0]].Candidate.Plain() {
-		return false
+// plainNote returns what the speaker should know about the plain line in picked, or an empty string
+// when there is nothing to say: that no comparison passed, or that every ranking put the plain line
+// ahead of the comparison shown first.
+func plainNote(checked []Checked, judged []Judged, picked []int) string {
+	at := slices.IndexFunc(picked, func(i int) bool { return checked[i].Candidate.Plain() })
+	switch {
+	case at == 0:
+		return "No comparison passed the checks, so this is the plain version."
+	case at > 0 && beats(judged, picked[at], picked[0]):
+		return "The judges preferred the plain version, so look at both."
 	}
-	return len(res.Judged) > 0 || !slices.ContainsFunc(passing(res.Checked), func(i int) bool {
-		return !res.Checked[i].Candidate.Plain()
-	})
+	return ""
 }
 
 // noFit returns ErrNoFit naming the draft that came closest, the one with the fewest failures,

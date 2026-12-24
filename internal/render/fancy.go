@@ -45,7 +45,7 @@ func (f fancy) textOut(res engine.Result, showWork bool) string {
 }
 
 // finalists returns what stands for what in the winner, where it breaks, and its world, then the
-// other finalists with the second best last, and at the end the winner's lines in a panel. A plain
+// other finalists with the second one last, and at the end the winner's lines in a panel. A plain
 // winner shows only where a listener would push.
 func (f fancy) finalists(fs []engine.Finalist) string {
 	win := winner(fs).Candidate
@@ -92,8 +92,8 @@ func (f fancy) panel(c engine.Candidate) string {
 		Render(body), 1)
 }
 
-// other returns a finalist that is not the winner: its world or that it is plain, its one-liner,
-// its spoken version, and where it breaks.
+// other returns a finalist that is not the winner: its world or that it is the plain version,
+// its one-liner, its spoken version, and where it breaks.
 func (f fancy) other(c engine.Candidate) string {
 	const indent = 3
 	width := f.cols - indent
@@ -101,7 +101,7 @@ func (f fancy) other(c engine.Candidate) string {
 	breaks := lipgloss.JoinHorizontal(lipgloss.Top, fg(f.p.warn).Render(label),
 		fg(f.p.muted).Width(width-len(label)).Render(c.BreaksDown))
 	return indentBlock(strings.Join([]string{
-		fg(f.p.accent2).Bold(true).Width(width).Render(c.Name()),
+		fg(f.p.accent2).Bold(true).Width(width).Render(otherName(c)),
 		fg(f.p.text).Bold(true).Width(width).Render(c.OneLiner),
 		fg(f.p.text).Width(width).Render(c.Spoken),
 		breaks,

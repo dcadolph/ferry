@@ -243,11 +243,19 @@ func (l layout) rankings(judged []engine.Judged) string {
 	return strings.Join(blocks, "\n\n")
 }
 
-// other returns a finalist that is not the winner: its world or that it is plain, its lines, and
-// where it breaks.
+// other returns a finalist that is not the winner: its world or that it is the plain version, its
+// lines, and where it breaks.
 func (l layout) other(c engine.Candidate) string {
-	return Hang(pad, c.Name(), l.cols) + "\n" + l.draft(c) + "\n\n" +
+	return Hang(pad, otherName(c), l.cols) + "\n" + l.draft(c) + "\n\n" +
 		Hang(subPad+breaksLabel(c), c.BreaksDown, l.cols)
+}
+
+// otherName returns the name c is listed under among the finalists.
+func otherName(c engine.Candidate) string {
+	if c.Plain() {
+		return "The plain version"
+	}
+	return c.World
 }
 
 // breaksLabel returns the label in front of where c breaks. A plain line has no picture to break,
@@ -259,7 +267,7 @@ func breaksLabel(c engine.Candidate) string {
 	return "Breaks: "
 }
 
-// winner returns the best finalist, or an empty one when there are none.
+// winner returns the first finalist, the one to say, or an empty one when there are none.
 func winner(fs []engine.Finalist) engine.Finalist {
 	if len(fs) == 0 {
 		return engine.Finalist{}
@@ -267,8 +275,8 @@ func winner(fs []engine.Finalist) engine.Finalist {
 	return fs[0]
 }
 
-// others returns the finalists after the winner, worst first, so the second best prints closest
-// to the winner's lines.
+// others returns the finalists after the winner, last one first, so the second one prints
+// closest to the winner's lines.
 func others(fs []engine.Finalist) []engine.Finalist {
 	if len(fs) < 2 {
 		return nil
@@ -289,7 +297,7 @@ func moreTitle(n int) string {
 	return strconv.Itoa(n) + " more"
 }
 
-// sharpened returns the check of each finalist's sharpened text, best finalist first. A finalist
+// sharpened returns the check of each finalist's sharpened text, in the order shown. A finalist
 // whose sharpening failed or changed nothing has none.
 func sharpened(fs []engine.Finalist) []engine.Checked {
 	var out []engine.Checked

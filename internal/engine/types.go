@@ -280,7 +280,7 @@ type Place struct {
 	Draft int `json:"draft"`
 }
 
-// Finalist is one comparison offered to the speaker.
+// Finalist is one line offered to the speaker.
 type Finalist struct {
 	// Candidate is the text to say. It is the sharpened text when that passed the gate, and the
 	// draft that passed otherwise.
@@ -297,7 +297,8 @@ type Finalist struct {
 
 // Result holds the finalists and the work behind them.
 type Result struct {
-	// Finalists lists the comparisons to offer, best first.
+	// Finalists lists the lines to offer in the order to show them, the one to say first. The plain
+	// version comes second when a comparison passed, even when the judges preferred it.
 	Finalists []Finalist `json:"finalists"`
 	// Notes says, in words for the user, what did not go as planned in the run, e.g. that too
 	// few drafts passed. It is empty for a clean run.

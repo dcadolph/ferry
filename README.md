@@ -5,22 +5,22 @@
 ferry turns a plain summary of a messy situation into a line you can say out loud, one that
 changes how your listener sees it.
 
-That line may be a comparison or the plain truth. ferry tries both and puts the stronger one
-first.
+ferry gives you a comparison first, with the plain version beside it. When no comparison holds up,
+it gives you the plain version and says so.
 
 A comparison works when someone in the picture is doing the same thing you are, for the same
 reason, where everyone can see it is wrong:
 
 > We approve changes we haven't read. That's signing as the witness to something you didn't see.
 
-Sometimes nothing beats saying it straight:
+The plain version says it straight, with no picture:
 
 > Every year we complain about the price, and then we sign. They've learned that complaining is all
 > we do.
 
 ferry is for the times you understand a problem and cannot find the words that make other people
 see it. Describe the situation in plain language and say who is listening. ferry gives back up to
-three lines, each short enough to say in a meeting, with the best one last.
+three lines, each short enough to say in a meeting, with the one to say last.
 
 The name comes from the word metaphor, which is Greek for "to carry across." A ferry carries
 things from one shore to another, and ferry carries your point from your world into your
@@ -66,17 +66,18 @@ At a terminal, ferry also prints each step on stderr as it happens, with a live 
 calls still running, and colors the result. Set `NO_COLOR` to turn color and emoji off. Away from
 a terminal it stays quiet, apart from a warning when a draft or its check fails.
 
-When a run does not go as planned, e.g. the plain line beat every comparison or a line could not be
-sharpened, ferry says so on stderr in lines that start with `ferry: note:`. With `--json`, the
-same words are in `notes` for the run and in `note` for a single line, and `finalists` lists
-the lines best first. A plain line has an empty `world` and no `mappings`.
+When a run does not go as planned, e.g. no comparison passed or a line could not be sharpened, ferry
+says so on stderr in lines that start with `ferry: note:`. It also tells you there when the judges
+preferred the plain version. With `--json`, the same words are in `notes` for the run and in `note`
+for a single line. `finalists` lists the lines in the order shown, the one to say first, which is
+not always the one the judges ranked best. A plain line has an empty `world` and no `mappings`.
 
 ## Flags
 
 | Flag           | Default           | What it does                                                         |
 |----------------|-------------------|----------------------------------------------------------------------|
 | `--audience`   | see below         | Who will hear the line, e.g. "my director" or "new engineers".       |
-| `--world`      | none              | A world you prefer. It gets a draft and beats other comparisons.     |
+| `--world`      | none              | A world you prefer. It gets a draft and goes first if it passes.     |
 | `--model`      | `claude-opus-5-6` | Claude model ID for every step.                                      |
 | `--step-model` | none              | A model for one step, e.g. `scout=claude-fable-5-2`. Repeatable.     |
 | `--effort`     | `high`            | Reasoning effort: `low`, `medium`, `high`, `xhigh`, or `max`.        |
@@ -92,9 +93,10 @@ Every flag but `--version` can also come from the environment as `FERRY_<FLAG>`,
 `FERRY_AUDIENCE` or `FERRY_LOG_LEVEL`. A flag on the command line wins over the environment. A
 value that does not parse is an error in either place.
 
-`--world` takes up to six worlds. Repeat it or separate worlds with commas. If a line from a world
-you named passes the checks, ferry shows it even when a plain line comes first. With no
-`--audience`, ferry writes for smart listeners who do not know the details.
+`--world` takes up to six worlds. Repeat it or separate worlds with commas. A comparison from a
+world you named comes first when it passes the checks. If you name several, the best two show at
+most, since the plain version keeps a place. With no `--audience`, ferry writes for smart listeners
+who do not know the details.
 
 `--step-model` wins over `--model` for the step it names. The steps are `skeleton`, `plain`,
 `scout`, `draft`, `hear`, `gate`, `judge`, `sharpen`, and `recheck`. The recheck uses the gate's
@@ -133,13 +135,15 @@ takes nine steps.
    choice or a false belief, if it makes the loss look small or talks down, or if people have
    heard it before.
 7. **Judge.** Two calls rank the plain lines and the comparisons together, the second in the
-   opposite order so no line wins by its place in the list. ferry adds up the ranks. A comparison
-   comes before a plain line only when both calls put it ahead.
-8. **Sharpen.** It cuts the best three to their strongest wording.
+   opposite order so no line wins by its place in the list. ferry adds up the ranks. The
+   best comparison comes first, then the best plain line, then the next comparison. If both calls
+   put the plain line ahead of that first comparison, ferry says so and leaves the choice to you.
+8. **Sharpen.** It cuts those three to their strongest wording.
 9. **Recheck.** The sharpened wording is heard and gated again, because a rewrite can break what
    the draft got right. If it does not pass, you get the draft that did, and a note.
 
-If nothing passes, plain lines included, ferry scouts once more, knowing what failed and why.
+If no comparison passes, ferry scouts once more, knowing what failed and why. If none passes then
+either, a plain line that passed comes first.
 
 Every line ferry prints has passed the gate, and comes with the place a sharp listener would push.
 When a comparison comes first, you also get what stands for what. Those cover you in the room.
@@ -154,7 +158,7 @@ but it cannot tell what is sensitive and does not scrub anything for you.
 
 A clean run that keeps four scenes makes 30 model calls: one skeleton, one for the plain lines, one
 scout, four drafts, six to hear, six gates, two judges, three to sharpen, three to hear those, and
-three to recheck. A second round runs only when nothing has passed, and adds up to 13. A reply that
+three to recheck. A second round runs only when no comparison has passed, and adds up to 13. A reply that
 breaks a rule costs one retry, and a longer version that has to be reworded in the check costs two
 calls.
 

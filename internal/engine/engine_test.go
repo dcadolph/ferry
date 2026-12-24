@@ -333,7 +333,11 @@ func comparedLines(checked []Checked) []string {
 // TestRunPlain checks what a run does with its plain lines.
 func TestRunPlain(t *testing.T) {
 	t.Parallel()
-	const plainNote = "The plain version is stronger than any comparison I found."
+	const (
+		alone     = "No comparison passed the checks, so this is the plain version."
+		preferred = "The judges preferred the plain version, so look at both."
+		fewer     = "only 2 drafts passed the check, so there are fewer to show"
+	)
 	fail := []testReply{{Err: errTestModel}}
 	pass := says(testPass())
 	// lead returns a judge reply that puts the lines whose second word is given first.
@@ -343,60 +347,86 @@ func TestRunPlain(t *testing.T) {
 	const patch, release = "patch", "release"
 	none := testScouted()
 	none.Keep = nil
+	plainFirst := func(extra map[string][]testReply) map[string][]testReply {
+		return with(testScript(map[string][]testReply{
+			"gate/": pass, "judge/*": lead(patch, release),
+		}), extra)
+	}
+	stopFour := failGates(1, 2, 3, 4)
 	tests := []struct {
 		Replies   map[string][]testReply
 		Worlds    []string
-		WantFirst string
-		WantPlain int
+		WantNames []string
 		WantNotes []string
 		WantCalls int
 		Want      error
-	}{{ // Test 0: Plain lines that win go first with a note. All 30 calls are counted.
-		Replies:   testScript(map[string][]testReply{"gate/": pass, "judge/*": lead(patch, release)}),
-		WantFirst: plainName, WantPlain: 2, WantNotes: []string{plainNote}, WantCalls: 30,
-	}, { // Test 1: The judges split, and the tie goes to the plain line.
-		Replies: testScript(map[string][]testReply{
-			"gate/": pass, "judge/1": lead(patch, "world1"), "judge/2": lead("world1", patch),
+	}{{ // Test 0: The comparison leads when both judges prefer the plain line, with a note. A clean
+		// run makes 30 calls.
+		Replies:   plainFirst(nil),
+		WantNames: []string{"world1", plainName, "world2"}, WantNotes: []string{preferred}, WantCalls: 30,
+	}, { // Test 1: The judges disagree, so there is no note.
+		Replies: plainFirst(map[string][]testReply{
+			"judge/1": lead(patch, "world1"), "judge/2": lead("world1", patch),
 		}),
-		WantFirst: plainName, WantPlain: 2, WantNotes: []string{plainNote}, WantCalls: 30,
-	}, { // Test 2: A comparison both judges put first leads, with no note.
-		Replies:   testScript(map[string][]testReply{"gate/": pass, "judge/*": lead("world1", patch)}),
-		WantFirst: "world1", WantPlain: 2, WantCalls: 30,
-	}, { // Test 3: No comparison passes, and that is a result and not an error.
-		Replies: testScript(map[string][]testReply{
-			"gate/": pass, "gate/*": says(testFailed()), "judge/*": lead(patch, release),
-		}),
-		WantFirst: plainName, WantPlain: 2, WantCalls: 27,
-		WantNotes: []string{"only 2 drafts passed the check, so there are fewer to show", plainNote},
-	}, { // Test 4: A scout that fails leaves the plain lines.
-		Replies: testScript(map[string][]testReply{
-			"gate/": pass, "scout": fail, "judge/*": lead(patch, release),
-		}),
-		WantFirst: plainName, WantPlain: 2, WantCalls: 15,
+		WantNames: []string{"world1", plainName, "world2"}, WantCalls: 30,
+	}, { // Test 2: Both judges put the comparison first.
+		Replies:   plainFirst(map[string][]testReply{"judge/*": lead("world1", "world2", "world3")}),
+		WantNames: []string{"world1", plainName, "world2"}, WantCalls: 30,
+	}, { // Test 3: No comparison passes in two rounds, and that is a result and not an error.
+		Replies:   plainFirst(map[string][]testReply{"gate/*": says(testFailed())}),
+		WantNames: []string{plainName, plainName}, WantNotes: []string{fewer, alone}, WantCalls: 40,
+	}, { // Test 4: A scout that fails twice leaves the plain lines.
+		Replies:   plainFirst(map[string][]testReply{"scout": fail}),
+		WantNames: []string{plainName, plainName}, WantCalls: 16,
 		WantNotes: []string{
 			"round 1 of images failed: model call: scout step: test model failure",
-			"only 2 drafts passed the check, so there are fewer to show", plainNote,
+			"round 2 of images failed: model call: scout step: test model failure", fewer, alone,
 		},
 	}, { // Test 5: Plain lines that fail leave the comparisons and a note.
 		Replies:   testScript(map[string][]testReply{"plain": fail}),
-		WantFirst: "world1", WantCalls: 26,
+		WantNames: []string{"world1", "world2", "world3"}, WantCalls: 26,
 		WantNotes: []string{"the plain lines failed: model call: plain step: test model failure"},
 	}, { // Test 6: A line that cannot be heard gets no verdict, so nothing is offered.
 		Replies: testScript(map[string][]testReply{"hear": fail}), WantCalls: 13, Want: ErrModelCall,
-	}, { // Test 7: A world the speaker asked for still shows when the judges put it last.
-		Replies: testScript(map[string][]testReply{
-			"gate/": pass, "judge/*": lead(patch, release, "world1", "world2", "world3"),
+	}, { // Test 7: A world the speaker asked for leads when the judges put it last.
+		Replies: plainFirst(map[string][]testReply{
+			"judge/*": lead(patch, release, "world1", "world2", "world3"),
 		}),
-		Worlds: []string{"world6"}, WantFirst: plainName, WantPlain: 2,
-		WantNotes: []string{plainNote}, WantCalls: 30,
-	}, { // Test 8: A scout that keeps no image leaves the plain lines, and nothing scouts again.
-		Replies: testScript(map[string][]testReply{
-			"gate/": pass, "scout": says(none), "judge/*": lead(patch, release),
-		}),
-		WantFirst: plainName, WantPlain: 2, WantCalls: 15,
-		WantNotes: []string{"only 2 drafts passed the check, so there are fewer to show", plainNote},
+		Worlds: []string{"world6"}, WantNames: []string{"world6", plainName, "world1"},
+		WantNotes: []string{preferred}, WantCalls: 30,
+	}, { // Test 8: A scout that keeps no image twice leaves the plain lines.
+		Replies:   plainFirst(map[string][]testReply{"scout": says(none)}),
+		WantNames: []string{plainName, plainName}, WantNotes: []string{fewer, alone}, WantCalls: 16,
 	}, { // Test 9: With no image kept and no plain line passing, a second scout gets a try.
 		Replies: testScript(map[string][]testReply{"scout": says(none)}), WantCalls: 8, Want: ErrNoFit,
+	}, { // Test 10: Only plain lines pass in the first round, and a comparison from the second leads.
+		Replies: plainFirst(with(stopFour, map[string][]testReply{
+			"scout": {{Text: toJSON(testScouted())}, {Text: toJSON(testScouted(5, 6))}},
+		})),
+		WantNames: []string{"world5", plainName, "world6"}, WantNotes: []string{preferred}, WantCalls: 37,
+	}, { // Test 11: A second round that fails leaves the plain lines from the first.
+		Replies: plainFirst(map[string][]testReply{
+			"gate/*": says(testFailed()), "scout": {{Text: toJSON(testScouted())}, {Err: errTestModel}},
+		}),
+		WantNames: []string{plainName, plainName}, WantCalls: 28,
+		WantNotes: []string{
+			"round 2 of images failed: model call: scout step: test model failure", fewer, alone,
+		},
+	}, { // Test 12: A world asked for goes to the second round when the first scout failed.
+		Replies: plainFirst(map[string][]testReply{
+			"scout": {{Err: errTestModel}, {Text: toJSON(testScouted())}},
+		}),
+		Worlds: []string{"world6"}, WantNames: []string{"world6", plainName, "world1"}, WantCalls: 31,
+		WantNotes: []string{
+			"round 1 of images failed: model call: scout step: test model failure", preferred,
+		},
+	}, { // Test 13: With no ranking at all, a comparison still leads and nothing is said of the judges.
+		Replies:   plainFirst(map[string][]testReply{"judge/*": fail}),
+		WantNames: []string{"world1", plainName, "world2"}, WantCalls: 30,
+		WantNotes: []string{
+			"both rankings failed, so these are in the order the images were found: " +
+				"model call: judge step: test model failure\nmodel call: judge step: test model failure",
+		},
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
@@ -413,20 +443,11 @@ func TestRunPlain(t *testing.T) {
 				return
 			}
 			var names []string
-			plain := 0
 			for _, f := range res.Finalists {
 				names = append(names, f.Candidate.Name())
-				if f.Candidate.Plain() {
-					plain++
-				}
 			}
-			if len(names) == 0 || names[0] != test.WantFirst || plain != test.WantPlain {
-				t.Errorf("got %v, want %q first and %d plain", names, test.WantFirst, test.WantPlain)
-			}
-			for _, w := range test.Worlds {
-				if !slices.Contains(names, w) {
-					t.Errorf("got %v, want %q among them", names, w)
-				}
+			if diff := cmp.Diff(test.WantNames, names); diff != "" {
+				t.Errorf("finalists mismatch (-want +got):\n%s", diff)
 			}
 			if diff := cmp.Diff(test.WantNotes, res.Notes, cmpopts.EquateEmpty()); diff != "" {
 				t.Errorf("notes mismatch (-want +got):\n%s", diff)

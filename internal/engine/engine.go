@@ -47,13 +47,14 @@ func NewWithConfig(c Completer, cfg Config) *Engine {
 	return &Engine{completer: c, cfg: cfg}
 }
 
-// Run turns in into up to three comparisons to say out loud, best first. It pulls the skeleton
-// out of the summary, scouts for images from very different parts of life, drafts a comparison
-// from each of the best six, and gates each draft on its own. With fewer than three through the
-// gate it scouts once more. Two judge calls rank what passed, code picks the finalists, and each
-// one is sharpened and gated again.
+// Run turns in into up to three lines to say out loud: the best comparison, then the plain version,
+// then another comparison. It pulls the skeleton out of the summary, says the situation straight,
+// scouts for images from very different parts of life, drafts a comparison from each image it
+// keeps, and gates each line on its own. When no comparison passes it scouts once more. Two judge
+// calls rank what passed, code picks the finalists, and each one is sharpened and gated again. A
+// plain line comes first only when no comparison passed.
 //
-// Every comparison Run returns has passed the gate: when sharpening fails, or the sharpened text
+// Every line Run returns has passed the gate: when sharpening fails, or the sharpened text
 // does not pass, the finalist is the draft that did, and its note says so. Once the skeleton
 // step has passed, Run returns the work done so far along with any error, so a caller can still
 // show the drafts behind ErrNoFit.
@@ -85,8 +86,8 @@ func (e *Engine) Run(ctx context.Context, in Input) (Result, error) {
 		}
 	}
 	picked := pick(res.Checked, res.Judged, r.preferred)
-	if plainWon(picked, res) {
-		res.Notes = append(res.Notes, "The plain version is stronger than any comparison I found.")
+	if note := plainNote(res.Checked, res.Judged, picked); note != "" {
+		res.Notes = append(res.Notes, note)
 	}
 	err = r.finish(ctx, picked, &res)
 	return res, err

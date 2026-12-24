@@ -20,8 +20,8 @@ const (
 	blamedProblem = "Someone who hears only the one-liner would think these people knew what they were doing."
 	// sameThingProblem is what is wrong with a picture of a warning for a warning people ignore.
 	sameThingProblem = "The picture is another warning, so it says nothing new about this one."
-	// alphabet holds the labels for judged drafts. A second round runs only when nothing has
-	// passed, so the most a run judges is two lines more than MaxWorlds, and two calls over them
+	// alphabet holds the labels for judged drafts. A second round runs only when no comparison
+	// has passed, so the most a run judges is two lines more than MaxWorlds, and two calls over them
 	// use 16 letters.
 	alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 )
@@ -62,9 +62,9 @@ func (r *run) pullSkeleton(ctx context.Context) (Skeleton, error) {
 	return sk, nil
 }
 
-// search writes the plain lines, then scouts, drafts, and gates until a line has passed or the
-// rounds run out, adding what it finds to res. A round that fails is only a note when there is a
-// line to offer.
+// search writes the plain lines, then scouts, drafts, and gates until a comparison has passed or
+// the rounds run out, adding what it finds to res. A round that fails is only a note when there is
+// a line to offer, and the preferred worlds it never reached go to the next round.
 func (r *run) search(ctx context.Context, res *Result) error {
 	var tried []string
 	preferred := r.preferred
@@ -78,15 +78,15 @@ func (r *run) search(ctx context.Context, res *Result) error {
 				tried = append(tried, t.line())
 			}
 		}
-		passed := len(passing(res.Checked))
+		passed := passing(res.Checked)
 		if err != nil {
-			if ctx.Err() != nil || passed == 0 {
+			if ctx.Err() != nil || len(passed) == 0 {
 				return err
 			}
 			res.Notes = append(res.Notes, fmt.Sprintf("round %d of images failed: %v", round, err))
-			return nil
+			continue
 		}
-		if passed > 0 {
+		if slices.ContainsFunc(passed, func(i int) bool { return !res.Checked[i].Candidate.Plain() }) {
 			return nil
 		}
 		preferred = nil

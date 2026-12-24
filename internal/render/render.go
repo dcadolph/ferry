@@ -52,7 +52,7 @@ func textTemplate(cols int) (*template.Template, error) {
 
 // Text writes res to w: with showWork first the work that Work prints and a blank line, then
 // what stands for what in the winner, where it breaks, and its world, then the other finalists
-// with the second best last, and at the end the winner's lines, so the output always ends on
+// with the second one last, and at the end the winner's lines, so the output always ends on
 // the text to say. A plain winner shows only where a listener would push before the others. When
 // st is on, the output is the styled layout with panels, tables, and colors for a dark background
 // unless st is set for a light one. Otherwise it is plain text. Either way it fits the width that

@@ -350,7 +350,7 @@ We restart it every morning. That is why nobody has fixed the leak.
 	}, { // Test 6: A plain line that did not win says so where a world would be.
 		In: second, WantResult: testTextWinner + `One more:
 
-  said plainly
+  The plain version
     We restart it every morning, so nobody fixes the leak.
 
     We restart it every morning. That is why nobody has fixed the leak.

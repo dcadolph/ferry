@@ -24,8 +24,9 @@ import (
 
 // longHelp is the root command's help text.
 const longHelp = `ferry turns a plain summary of a messy situation into a line you can say out
-loud, one that changes how your listener sees it. The line may be a comparison
-or the plain truth.
+loud, one that changes how your listener sees it. You get a comparison first,
+with the plain version beside it. When no comparison holds up, you get the plain
+version and ferry says so.
 
 Give the summary as arguments, with --file, or on stdin. Quote it so the shell
 keeps it in one piece. Every argument is summary text, so ferry has no
@@ -240,7 +241,7 @@ func darkBackground(in, out any) bool {
 }
 
 // resultNotes returns every note about a finished run: the ones about the run, then each
-// finalist's own with its name in front, best finalist first.
+// finalist's own with its name in front, in the order shown.
 func resultNotes(res engine.Result) []string {
 	notes := slices.Clone(res.Notes)
 	for _, f := range res.Finalists {

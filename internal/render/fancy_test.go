@@ -112,7 +112,8 @@ func TestFancyPlain(t *testing.T) {
 	}
 	got := testStrip(newFancy(80, true).textOut(res, true))
 	for _, want := range []string{
-		"Where a sharp listener would push", "Pushback: They may say", "said plainly   PASSED   round 1",
+		"Where a sharp listener would push", "Pushback: They may say", "The plain version",
+		"said plainly   PASSED   round 1",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("output lacks %q:\n%s", want, got)
