@@ -19,10 +19,10 @@ Where it breaks:
 {{end}}{{end}}
 Say it like this:
 {{wrap $w.Candidate.OneLiner}}
-
+{{with $w.Candidate.Spoken}}
 or, with a moment longer:
-{{wrap $w.Candidate.Spoken}}
-{{end}}
+{{wrap .}}
+{{end}}{{end}}
 
 {{define "work" -}}
 {{$s := .Skeleton -}}

@@ -83,6 +83,8 @@ const (
 	FailNeedsSetup Fail = "needs_setup"
 	// FailMadeUp means the picture depends on something that does not happen in ordinary life.
 	FailMadeUp Fail = "made_up"
+	// FailOverloaded means the picture has more parts than a listener can hold in one hearing.
+	FailOverloaded Fail = "overloaded"
 	// FailBorrowed means it is a famous line, a saying, or a stock comparison.
 	FailBorrowed Fail = "borrowed"
 	// FailWrongRoom means it could hurt someone in the audience or cost the speaker respect.
@@ -98,7 +100,8 @@ func (Fail) Enum() []string {
 	return []string{
 		string(FailWrongEnding), string(FailFalseBelief), string(FailEasyOut),
 		string(FailShrinksStakes), string(FailDrifts), string(FailWrongAct), string(FailTalksDown),
-		string(FailNeedsSetup), string(FailMadeUp), string(FailBorrowed), string(FailWrongRoom),
+		string(FailNeedsSetup), string(FailMadeUp), string(FailOverloaded), string(FailBorrowed),
+		string(FailWrongRoom),
 	}
 }
 
@@ -109,5 +112,26 @@ func (f Fail) Label() string {
 
 // known reports whether f is one of the reasons the gate can give.
 func (f Fail) known() bool {
+	return slices.Contains(f.Enum(), string(f))
+}
+
+// SpokenFail is a reason the spoken version alone is not safe to say.
+type SpokenFail string
+
+// Reasons the gate can give for the spoken version alone.
+const (
+	// SpokenMadeUp is FailMadeUp in the picture of the spoken version.
+	SpokenMadeUp = SpokenFail(FailMadeUp)
+	// SpokenOverloaded is FailOverloaded in the picture of the spoken version.
+	SpokenOverloaded = SpokenFail(FailOverloaded)
+)
+
+// Enum returns every reason the gate can give for the spoken version alone.
+func (SpokenFail) Enum() []string {
+	return []string{string(SpokenMadeUp), string(SpokenOverloaded)}
+}
+
+// known reports whether f is one of the reasons the gate can give for the spoken version alone.
+func (f SpokenFail) known() bool {
 	return slices.Contains(f.Enum(), string(f))
 }

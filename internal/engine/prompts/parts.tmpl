@@ -30,7 +30,9 @@ Causal chain:
 <world>{{.World}}</world>
 {{- end}}
 One-liner: {{.OneLiner}}
-Spoken: {{.Spoken}}
+{{- with .Spoken}}
+Spoken: {{.}}
+{{- end}}
 {{- with .Mappings}}
 Mappings:
 {{- range .}}

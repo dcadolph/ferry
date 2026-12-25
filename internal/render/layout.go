@@ -185,8 +185,11 @@ func (l layout) rule(c engine.Checked) string {
 	return pad + "── " + label + " " + strings.Repeat("─", tail)
 }
 
-// draft returns the one-liner of c above its spoken version, indented.
+// draft returns the one-liner of c above its spoken version, when it has one, indented.
 func (l layout) draft(c engine.Candidate) string {
+	if c.Spoken == "" {
+		return Hang(subPad, c.OneLiner, l.cols)
+	}
 	return Hang(subPad, c.OneLiner, l.cols) + "\n\n" + Hang(subPad, c.Spoken, l.cols)
 }
 

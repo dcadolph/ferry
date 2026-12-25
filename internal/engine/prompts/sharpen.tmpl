@@ -3,6 +3,19 @@ Only the spoken version of this line has to change. Its picture is a warning: "{
 real problem is already about a warning people ignore, so another warning says nothing new. Write the
 spoken version again with no alarm, siren, warning light, or other warning in its picture. Return
 everything else unchanged.
+{{- else if .SpokenFails -}}
+Only the spoken version of this line has to change.
+{{- range .SpokenFails}}
+{{- if eq . "made_up"}} Its picture is something that does not happen in ordinary life, so the listener
+has to invent it.
+{{- else}} Its picture has too many parts to hold in one hearing.
+{{- end}}
+{{- end}} Write the spoken version again from the one-liner, with the same picture: one act that people
+really do, and at most one fact about it. Return everything else unchanged.
+{{- else if .Overloaded -}}
+The picture in this line has too many parts to hold in one hearing. Cut it to one act and at most one
+fact about it, in the one-liner and in the spoken version. If the point is that one thing outweighs
+another, name both and say which is bigger. Keep the same picture.
 {{- else -}}
 This line was picked. Make it as plain and as strong as it can be.
 {{- end}}

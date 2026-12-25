@@ -1290,7 +1290,199 @@ func TestOldResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	if res.Skeleton.Act != "rerun it" || res.Skeleton.IgnoredIsWarning ||
-		res.Scouted[0].Images[0].PictureWarning != "" || !res.Checked[0].Verdict.Passed() {
+		res.Scouted[0].Images[0].PictureWarning != "" || !res.Checked[0].Verdict.Passed() ||
+		res.Checked[0].Verdict.SpokenFails != nil {
 		t.Errorf("got %+v, want the old fields and no warnings", res)
+	}
+}
+
+// TestGateSpokenPicture checks that a spoken version with a bad picture is written again once, that the
+// line goes on without one when the new version is no better, and that the reasons are kept.
+func TestGateSpokenPicture(t *testing.T) {
+	t.Parallel()
+	bad := []SpokenFail{SpokenMadeUp}
+	fine := Verdict{Conclusion: "fix it"}
+	spoken := Verdict{Conclusion: "fix it", SpokenFails: bad}
+	scolds := Verdict{Conclusion: "fix it", Fails: []Fail{FailTalksDown}, Problems: []string{"it scolds"}}
+	both := scolds
+	both.SpokenFails = bad
+	siren := Verdict{Conclusion: "fix it", PictureWarning: "a siren"}
+	const old, fresh = "That's muting a siren.", "The new wording."
+	tests := []struct {
+		// Warning is whether the thing people ignore is a warning.
+		Warning bool
+		// Gate holds the gate's replies in order. The last one repeats.
+		Gate []Verdict
+		// Reworded is the spoken version the model gives when it is asked for one.
+		Reworded   string
+		WantSpoken string
+		WantFails  []Fail
+		WantBad    []SpokenFail
+		WantGates  int
+		WantReword int
+	}{{ // Test 0: Nothing is wrong with it.
+		Gate: []Verdict{fine}, WantSpoken: old, WantGates: 1,
+	}, { // Test 1: The new version passes.
+		Gate: []Verdict{spoken, fine}, Reworded: fresh, WantSpoken: fresh, WantBad: bad,
+		WantGates: 2, WantReword: 1,
+	}, { // Test 2: The new version is no better, so the one-liner stands alone.
+		Gate: []Verdict{spoken}, Reworded: fresh, WantBad: bad, WantGates: 2, WantReword: 1,
+	}, { // Test 3: A new version that breaks the line another way is left out too.
+		Gate: []Verdict{spoken, scolds}, Reworded: fresh, WantBad: bad, WantGates: 2, WantReword: 1,
+	}, { // Test 4: The same wording again is not checked again.
+		Gate: []Verdict{spoken}, Reworded: old, WantBad: bad, WantGates: 1, WantReword: 1,
+	}, { // Test 5: A line that failed is not worth a new spoken version.
+		Gate: []Verdict{both}, WantSpoken: old, WantFails: []Fail{FailTalksDown}, WantBad: bad, WantGates: 1,
+	}, { // Test 6: A version already written again for its warning does not get another try.
+		Warning: true, Gate: []Verdict{siren, spoken}, Reworded: fresh, WantBad: bad,
+		WantGates: 2, WantReword: 1,
+	}}
+	for testNum, test := range tests {
+		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
+			t.Parallel()
+			var gates, rewords int
+			e := New(CompleterFunc(func(_ context.Context, req Request) (string, error) {
+				switch req.Step {
+				case StepHear:
+					return toJSON(Hearing{About: "a check", Wrong: "they rerun it", Names: "the check"}), nil
+				case StepSharpen:
+					rewords++
+					if !test.Warning && !strings.Contains(req.Prompt, "does not happen in ordinary life") {
+						t.Errorf("reword prompt does not say what is wrong:\n%s", req.Prompt)
+					}
+					c := testCandidate("sea")
+					c.OneLiner, c.Spoken = "Another one-liner.", test.Reworded
+					return toJSON(c), nil
+				default:
+					gates++
+					return toJSON(test.Gate[min(gates, len(test.Gate))-1]), nil
+				}
+			}))
+			sk := testSkeleton()
+			sk.IgnoredThing, sk.IgnoredIsWarning = "the check", test.Warning
+			c := testCandidate("sea")
+			c.OneLiner, c.Spoken = "We rerun the check.", old
+			got, err := e.Gate(t.Context(), Input{Summary: testSummary}, sk, c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(test.WantFails, got.Verdict.Fails, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("fails mismatch (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(test.WantBad, got.Verdict.SpokenFails, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("spoken fails mismatch (-want +got):\n%s", diff)
+			}
+			c.Spoken = test.WantSpoken
+			if diff := cmp.Diff(c, got.Candidate); diff != "" {
+				t.Errorf("candidate mismatch (-want +got):\n%s", diff)
+			}
+			if gates != test.WantGates || rewords != test.WantReword {
+				t.Errorf("got %d gate calls and %d rewords, want %d and %d",
+					gates, rewords, test.WantGates, test.WantReword)
+			}
+		})
+	}
+}
+
+// TestCheckOverloaded checks that a comparison whose only failure is an overloaded picture is cut back
+// once, and that the first draft stands when the lighter one does not pass.
+func TestCheckOverloaded(t *testing.T) {
+	t.Parallel()
+	heavy := Verdict{Conclusion: "fix it", Fails: []Fail{FailOverloaded}, Problems: []string{"too much"}}
+	worse := heavy
+	worse.Fails = []Fail{FailOverloaded, FailTalksDown}
+	fine := Verdict{Conclusion: "fix it"}
+	light := testCandidate("sea")
+	light.OneLiner = "Shut the sea gate."
+	plain := testPlain().Lines[0].candidate()
+	tests := []struct {
+		Draft Candidate
+		// Gate holds the gate's replies in order. The last one repeats.
+		Gate []Verdict
+		// Lighter is what the model gives when it is asked to cut the picture back.
+		Lighter    Candidate
+		WantResult Candidate
+		WantPassed bool
+		WantGates  int
+	}{{ // Test 0: The lighter one passes and takes its place.
+		Draft: testCandidate("sea"), Gate: []Verdict{heavy, fine}, Lighter: light,
+		WantResult: light, WantPassed: true, WantGates: 2,
+	}, { // Test 1: It is cut back only once.
+		Draft: testCandidate("sea"), Gate: []Verdict{heavy}, Lighter: light,
+		WantResult: testCandidate("sea"), WantGates: 2,
+	}, { // Test 2: The same wording again is not checked again.
+		Draft: testCandidate("sea"), Gate: []Verdict{heavy}, Lighter: testCandidate("sea"),
+		WantResult: testCandidate("sea"), WantGates: 1,
+	}, { // Test 3: A line with another failure is not cut back.
+		Draft: testCandidate("sea"), Gate: []Verdict{worse}, WantResult: testCandidate("sea"), WantGates: 1,
+	}, { // Test 4: Neither is a plain line.
+		Draft: plain, Gate: []Verdict{heavy}, WantResult: plain, WantGates: 1,
+	}}
+	for testNum, test := range tests {
+		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {
+			t.Parallel()
+			var gates int
+			e := New(CompleterFunc(func(_ context.Context, req Request) (string, error) {
+				switch req.Step {
+				case StepHear:
+					return toJSON(Hearing{About: "a gate", Wrong: "it is open", Names: "gate"}), nil
+				case StepSharpen:
+					if !strings.Contains(req.Prompt, "too many parts to hold in one hearing. Cut it") {
+						t.Errorf("prompt does not ask for a lighter picture:\n%s", req.Prompt)
+					}
+					return toJSON(test.Lighter), nil
+				default:
+					gates++
+					return toJSON(test.Gate[min(gates, len(test.Gate))-1]), nil
+				}
+			}))
+			r, err := e.start(Input{Summary: testSummary})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.skeleton = testSkeleton()
+			got := r.check(t.Context(), 1, 1, trial{}, test.Draft)
+			if got.err != nil {
+				t.Fatal(got.err)
+			}
+			if diff := cmp.Diff(test.WantResult, got.checked.Candidate, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("candidate mismatch (-want +got):\n%s", diff)
+			}
+			if got.checked.Verdict.Passed() != test.WantPassed || gates != test.WantGates {
+				t.Errorf("got passed %t after %d gate calls (%v), want %t after %d", got.checked.Verdict.Passed(),
+					gates, got.checked.Verdict.Fails, test.WantPassed, test.WantGates)
+			}
+		})
+	}
+}
+
+// TestSharpenNoSpoken checks that a line that lost its spoken version does not get one back.
+func TestSharpenNoSpoken(t *testing.T) {
+	t.Parallel()
+	e := New(CompleterFunc(func(_ context.Context, req Request) (string, error) {
+		switch req.Step {
+		case StepSharpen:
+			return toJSON(testSharp("sea")), nil
+		case StepHear:
+			return toJSON(Hearing{About: "a gate", Wrong: "it is open", Names: "gate"}), nil
+		default:
+			if strings.Contains(req.Prompt, "\nSpoken: ") {
+				t.Errorf("the gate was shown a spoken version:\n%s", req.Prompt)
+			}
+			return toJSON(testPass()), nil
+		}
+	}))
+	r, err := e.start(Input{Summary: testSummary})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.skeleton = testSkeleton()
+	c := testCandidate("sea")
+	c.Spoken = ""
+	got := r.sharpen(t.Context(), 1, Checked{Candidate: c, Verdict: testPass(), Round: 1})
+	want := testSharp("sea")
+	want.Spoken = ""
+	if diff := cmp.Diff(want, got.Candidate); diff != "" {
+		t.Errorf("candidate mismatch (-want +got):\n%s", diff)
 	}
 }

@@ -18,7 +18,9 @@ The turn to deliver: {{.Skeleton.Turn}}
 
 {{.Label}}
 One-liner: {{.OneLiner}}
-Spoken: {{.Spoken}}
+{{- with .Spoken}}
+Spoken: {{.}}
+{{- end}}
 {{- end}}
 </finalists>
 

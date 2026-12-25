@@ -47,6 +47,10 @@ type promptData struct {
 	// SpokenWarning holds the words that built the spoken version on a warning, when that version
 	// alone has to change.
 	SpokenWarning string
+	// SpokenFails holds why the spoken version alone has to change, when its picture is at fault.
+	SpokenFails []SpokenFail
+	// Overloaded reports whether the comparison being sharpened has to lose parts of its picture.
+	Overloaded bool
 	// Problem says what was wrong with the last reply when a request is retried.
 	Problem string
 }

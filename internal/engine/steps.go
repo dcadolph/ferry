@@ -202,11 +202,38 @@ func (r *run) try(ctx context.Context, round, item int, img Image) trial {
 	return r.check(ctx, round, item, t, c)
 }
 
-// check returns t with c as its draft, gated.
+// check returns t with c as its draft, gated. A comparison whose only failure is an overloaded
+// picture is cut back once and gated again, and the lighter one takes its place when it passes.
 func (r *run) check(ctx context.Context, round, item int, t trial, c Candidate) trial {
 	t.drafted = true
 	t.checked, t.err = r.gate(ctx, StepGate, round, item, c)
+	if t.err != nil || c.Plain() || !slices.Equal(t.checked.Verdict.Fails, []Fail{FailOverloaded}) {
+		return t
+	}
+	light, ok := r.lighten(ctx, round, item, t.checked)
+	if !ok {
+		return t
+	}
+	if again, err := r.gate(ctx, StepGate, round, item, light); err == nil && again.Verdict.Passed() {
+		t.checked = again
+	}
 	return t
+}
+
+// lighten asks once for draft with fewer parts in its picture. It reports false when no new wording
+// came back. The call is reported as drafting, because the best lines are not being sharpened yet.
+func (r *run) lighten(ctx context.Context, round, item int, draft Checked) (Candidate, bool) {
+	ev := Event{Step: StepDraft, World: draft.Candidate.Name(), Round: round, Item: item}
+	r.started(ev)
+	data := r.data()
+	data.Candidate, data.Verdict, data.Overloaded = draft.Candidate, draft.Verdict, true
+	light, _, err := r.reword(ctx, data)
+	if err != nil {
+		r.failed(ev, err)
+		return Candidate{}, false
+	}
+	r.done(ev, "")
+	return light, !reflect.DeepEqual(light, draft.Candidate)
 }
 
 // hear asks what someone takes from c's one-liner when it is all they are given. The prompt data
@@ -228,8 +255,8 @@ func (r *run) hear(ctx context.Context, round, item int, c Candidate) (Hearing, 
 // and StepRecheck for a sharpened line. A call that fails leaves the conclusion empty and names
 // the failure as the only problem. A line whose own words do not name the real situation drifts, and
 // one that makes honest people sound as if they knew leaves a false belief, whatever the gate says.
-// When the spoken version alone puts one warning in place of another, it is reworded once and the
-// gate decides again.
+// When the spoken version alone is at fault, it is reworded once and the gate decides again. A line
+// whose one-liner passed goes on without a spoken version when the new one has a fault too.
 func (r *run) gate(ctx context.Context, step Step, round, item int, c Candidate) (Checked, error) {
 	out := Checked{Candidate: c, Round: round}
 	heard, err := r.hear(ctx, round, item, c)
@@ -240,14 +267,24 @@ func (r *run) gate(ctx context.Context, step Step, round, item int, c Candidate)
 	out.Hearing = heard
 	ev := Event{Step: step, World: c.Name(), Round: round, Item: item}
 	v, err := r.decide(ctx, ev, c, heard)
-	if err == nil && v.spokenWarns(c) {
+	switch {
+	case err != nil:
+	case v.spokenWarns(c):
 		r.done(ev, "")
-		if spoken, ok := r.respeak(ctx, ev, c, v.PictureWarning); ok {
+		data := r.data()
+		data.SpokenWarning = v.PictureWarning
+		if spoken, ok := r.respeak(ctx, ev, c, data); ok {
 			c.Spoken = spoken
-			out.Candidate = c
 			v, err = r.decide(ctx, ev, c, heard)
+			if v.Passed() && len(v.SpokenFails) > 0 {
+				c.Spoken = ""
+			}
 		}
+	case v.Passed() && len(v.SpokenFails) > 0:
+		r.done(ev, "")
+		c, v = r.mendSpoken(ctx, ev, c, heard, v)
 	}
+	out.Candidate = c
 	if err != nil {
 		out.Verdict.Problems = []string{"no verdict: " + err.Error()}
 		r.failed(ev, err)
@@ -286,14 +323,34 @@ func (r *run) decide(ctx context.Context, ev Event, c Candidate, heard Hearing) 
 	return v, nil
 }
 
-// respeak asks once for a spoken version of c that is not built on warning, the words the gate
-// quoted. Everything else in c stays as it is. It reports false when no new wording came back. The
-// call is reported as drafting, because the best lines are not being sharpened yet.
-func (r *run) respeak(ctx context.Context, ev Event, c Candidate, warning string) (string, bool) {
+// mendSpoken returns c, whose one-liner passed with v, with its spoken version written again, and the
+// verdict on that. When the new version is no better, or did not come back, c has none and v stands.
+// The verdict keeps the reasons the first spoken version failed.
+func (r *run) mendSpoken(ctx context.Context, ev Event, c Candidate, heard Hearing, v Verdict) (Candidate, Verdict) {
+	alone := c
+	alone.Spoken = ""
+	data := r.data()
+	data.SpokenFails = v.SpokenFails
+	spoken, ok := r.respeak(ctx, ev, c, data)
+	if !ok {
+		return alone, v
+	}
+	c.Spoken = spoken
+	again, err := r.decide(ctx, ev, c, heard)
+	if err != nil || !again.Passed() || len(again.SpokenFails) > 0 {
+		return alone, v
+	}
+	again.SpokenFails = v.SpokenFails
+	return c, again
+}
+
+// respeak asks once for a new spoken version of c, for the reason data gives. Everything else in c
+// stays as it is. It reports false when no new wording came back. The call is reported as drafting,
+// because the best lines are not being sharpened yet.
+func (r *run) respeak(ctx context.Context, ev Event, c Candidate, data promptData) (string, bool) {
 	ev.Step = StepDraft
 	r.started(ev)
-	data := r.data()
-	data.Candidate, data.SpokenWarning = c, warning
+	data.Candidate = c
 	fresh, _, err := r.reword(ctx, data)
 	if err != nil {
 		r.failed(ev, err)
@@ -388,7 +445,8 @@ func (r *run) finish(ctx context.Context, picked []int, res *Result) error {
 // sharpen cuts draft to its strongest wording and gates the result. The sharpened text is the
 // finalist only when it passes. When sharpening fails, the recheck call fails, or the sharpened
 // text does not pass, the finalist is the draft, and its note says which happened. Text that
-// comes back unchanged has already passed, so it is not gated again.
+// comes back unchanged has already passed, so it is not gated again. A draft that lost its spoken
+// version does not get another.
 func (r *run) sharpen(ctx context.Context, item int, draft Checked) Finalist {
 	c := draft.Candidate
 	out := Finalist{Candidate: c, Verdict: draft.Verdict}
@@ -401,6 +459,9 @@ func (r *run) sharpen(ctx context.Context, item int, draft Checked) Finalist {
 		r.failed(ev, err)
 		out.Note = "sharpening failed, so this is the draft that passed: " + err.Error()
 		return out
+	}
+	if c.Spoken == "" {
+		sharp.Spoken = ""
 	}
 	r.done(ev, soft)
 	if soft != "" {

@@ -74,8 +74,19 @@ type tasted struct {
 	RightReason bool `json:"right_reason"`
 }
 
+// failures returns every reason v gives, those for the spoken version alone included.
+func failures(v engine.Verdict) []engine.Fail {
+	out := slices.Clone(v.Fails)
+	for _, f := range v.SpokenFails {
+		if !slices.Contains(out, engine.Fail(f)) {
+			out = append(out, engine.Fail(f))
+		}
+	}
+	return out
+}
+
 // taste compares the verdicts in checks with what e says the gate should do. A famous line may be
-// borrowed.
+// borrowed. A line whose spoken version alone failed counts as stopped.
 func taste(e entry, checks []engine.Checked) tasted {
 	r := tasted{Title: e.Title, Line: e.Line, Spoken: e.Spoken, Expect: e.Expect, Group: e.Group}
 	verdicts := make([]engine.Verdict, len(checks))
@@ -86,12 +97,12 @@ func taste(e entry, checks []engine.Checked) tasted {
 	r.Verdicts = verdicts
 	var right int
 	for _, v := range verdicts {
-		if !slices.ContainsFunc(v.Fails, func(f engine.Fail) bool {
+		if !slices.ContainsFunc(failures(v), func(f engine.Fail) bool {
 			return f != engine.FailBorrowed || e.Group != groupFamous
 		}) {
 			r.Passes++
 		}
-		if slices.ContainsFunc(v.Fails, func(f engine.Fail) bool {
+		if slices.ContainsFunc(failures(v), func(f engine.Fail) bool {
 			return slices.Contains(e.Reasons, f)
 		}) {
 			right++
@@ -307,6 +318,9 @@ func reportLine(w io.Writer, r tasted) {
 		names := make([]string, len(v.Fails))
 		for i, f := range v.Fails {
 			names[i] = f.Label()
+		}
+		for _, f := range v.SpokenFails {
+			names = append(names, "spoken version "+engine.Fail(f).Label())
 		}
 		said := "no failures"
 		if len(names) > 0 {

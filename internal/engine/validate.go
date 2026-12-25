@@ -362,6 +362,17 @@ func cleanVerdict(v *Verdict, c Candidate) flaws {
 		}
 	}
 	v.Fails = fails
+	var spoken []SpokenFail
+	for _, x := range v.SpokenFails {
+		switch {
+		case !x.known():
+			f.hard = append(f.hard,
+				fmt.Sprintf("spoken_fails holds %q, which is not a listed failure", string(x)))
+		case c.Spoken != "" && !slices.Contains(spoken, x):
+			spoken = append(spoken, x)
+		}
+	}
+	v.SpokenFails = spoken
 	return f
 }
 

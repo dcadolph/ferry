@@ -76,14 +76,16 @@ func (f fancy) finalists(fs []engine.Finalist) string {
 }
 
 // panel returns the lines to say in a panel with a blended border: the one-liner in bold, then
-// the spoken version under a muted label.
+// the spoken version, when there is one, under a muted label.
 func (f fancy) panel(c engine.Candidate) string {
 	const padding = 3
 	width := min(f.cols-2, panelMax)
 	inner := width - 2*padding - 2
-	body := fg(f.p.text).Bold(true).Width(inner).Render(c.OneLiner) + "\n\n" +
-		fg(f.p.muted).Render("or, with a moment longer") + "\n" +
-		fg(f.p.text).Width(inner).Render(c.Spoken)
+	body := fg(f.p.text).Bold(true).Width(inner).Render(c.OneLiner)
+	if c.Spoken != "" {
+		body += "\n\n" + fg(f.p.muted).Render("or, with a moment longer") + "\n" +
+			fg(f.p.text).Width(inner).Render(c.Spoken)
+	}
 	return indentBlock(lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForegroundBlend(f.p.accent, f.p.accent2).
@@ -100,12 +102,14 @@ func (f fancy) other(c engine.Candidate) string {
 	label := breaksLabel(c)
 	breaks := lipgloss.JoinHorizontal(lipgloss.Top, fg(f.p.warn).Render(label),
 		fg(f.p.muted).Width(width-len(label)).Render(c.BreaksDown))
-	return indentBlock(strings.Join([]string{
+	parts := []string{
 		fg(f.p.accent2).Bold(true).Width(width).Render(otherName(c)),
 		fg(f.p.text).Bold(true).Width(width).Render(c.OneLiner),
-		fg(f.p.text).Width(width).Render(c.Spoken),
-		breaks,
-	}, "\n"), indent)
+	}
+	if c.Spoken != "" {
+		parts = append(parts, fg(f.p.text).Width(width).Render(c.Spoken))
+	}
+	return indentBlock(strings.Join(append(parts, breaks), "\n"), indent)
 }
 
 // title returns a small section title in bold muted text.
@@ -374,8 +378,9 @@ func (f fancy) card(number int, c engine.Checked) string {
 		"",
 		fg(f.p.text).Bold(true).Width(inner).Render(c.Candidate.OneLiner),
 		"",
-		fg(f.p.text).Italic(true).Width(inner).Render(c.Candidate.Spoken),
-		"",
+	}
+	if c.Candidate.Spoken != "" {
+		body = append(body, fg(f.p.text).Italic(true).Width(inner).Render(c.Candidate.Spoken), "")
 	}
 	if h := c.Hearing; h.About != "" {
 		for _, line := range []string{

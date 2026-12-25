@@ -321,6 +321,10 @@ func TestText(t *testing.T) {
 	plain.Finalists = plain.Finalists[:2]
 	second.Finalists[1] = engine.Finalist{Candidate: testPlain(), Verdict: testPass()}
 	second.Finalists = second.Finalists[:2]
+	short := testResult()
+	short.Finalists = short.Finalists[:1]
+	short.Finalists[0].Candidate.Spoken = ""
+	saysMore := strings.Index(testTextSay, "\nor, with a moment longer")
 	tests := []struct {
 		In         engine.Result
 		WantResult string
@@ -358,6 +362,8 @@ We restart it every morning. That is why nobody has fixed the leak.
     Pushback: They may say the restart works.
 
 ` + testTextSay,
+	}, { // Test 7: A line without a spoken version ends at the one-liner.
+		In: short, WantResult: testTextWinner + testTextSay[:saysMore],
 	}}
 	for testNum, test := range tests {
 		t.Run(fmt.Sprintf("test %d", testNum), func(t *testing.T) {

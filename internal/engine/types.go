@@ -164,7 +164,8 @@ type Candidate struct {
 	Move Move `json:"move" desc:"The move the comparison makes."`
 	// OneLiner is the comparison in one or two sentences that work alone.
 	OneLiner string `json:"one_liner" desc:"One or two sentences, 30 words at most, that work alone."`
-	// Spoken is the version for a speaker with a moment longer.
+	// Spoken is the version for a speaker with a moment longer. It is empty when the gate stopped
+	// it twice and the one-liner stands alone.
 	Spoken string `json:"spoken" desc:"One to three sentences, 60 words at most."`
 	// Mappings lists what stands for what.
 	Mappings []Mapping `json:"mappings" desc:"Two to four pairs: what stands for what."`
@@ -212,6 +213,10 @@ type Verdict struct {
 	Fails []Fail `json:"fails" desc:"Every failure that is true. Empty when it is safe to say."`
 	// Problems says what a real listener would wrongly think or feel, one sentence per failure.
 	Problems []string `json:"problems" desc:"One plain sentence for each failure listed."`
+	// SpokenFails lists each reason the picture in the spoken version is not safe to say. They do
+	// not fail the line. The spoken version is written again once, and left out when that does not
+	// help. The reasons stay here either way.
+	SpokenFails []SpokenFail `json:"spoken_fails,omitempty" desc:"Failures of the spoken version's picture, or empty."`
 	// Fix is the one change inside the same image that would most help.
 	Fix string `json:"fix" desc:"The one change that would most help, or empty."`
 }

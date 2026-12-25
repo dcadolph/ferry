@@ -133,7 +133,10 @@ takes nine steps.
    the picture are doing something different, if the picture is a warning and so is the thing
    people are really ignoring, if honest people come across as knowing, if it leads to the wrong
    choice or a false belief, if it makes the loss look small or talks down, if the picture
-   is something nobody really does, or if people have heard it before.
+   is something nobody really does or has too much in it to follow in one hearing, or if people
+   have heard it before. A comparison with too much in it gets one try at a lighter picture. When
+   only the longer version has a bad picture, it is written again once, and if that fails too you
+   get the one-liner on its own.
 7. **Judge.** Two calls rank the plain lines and the comparisons together, the second in the
    opposite order so no line wins by its place in the list. ferry adds up the ranks. The
    best comparison comes first, then the best plain line, then the next comparison. If both calls
@@ -159,8 +162,8 @@ but it cannot tell what is sensitive and does not scrub anything for you.
 A clean run that keeps four scenes makes 30 model calls: one skeleton, one for the plain lines, one
 scout, four drafts, six to hear, six gates, two judges, three to sharpen, three to hear those, and
 three to recheck. A second round runs only when no comparison has passed, and adds up to 13. A reply that
-breaks a rule costs one retry, and a longer version that has to be reworded in the check costs two
-calls.
+breaks a rule costs one retry, a longer version that has to be reworded in the check costs two calls,
+and a comparison that has to be made lighter costs three.
 
 Seven measured runs of four situations on the default model and effort made 25 to 31 calls and cost 56
 to 71 cents each. Yours will vary with the length of the summary and what the checks turn up.

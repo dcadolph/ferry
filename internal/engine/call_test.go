@@ -121,7 +121,7 @@ func TestReplySchemaOrder(t *testing.T) {
 		WantOrder: []string{"world", "move", "one_liner", "spoken", "mappings", "breaks_down"},
 	}, { // Test 2: A verdict says what the listener concludes before it decides.
 		In:        Verdict{},
-		WantOrder: []string{"conclusion", "picture_warning", "fails", "problems", "fix"},
+		WantOrder: []string{"conclusion", "picture_warning", "fails", "problems", "spoken_fails", "fix"},
 	}, { // Test 3: A scout lists its images before it picks.
 		In: Scouted{}, WantOrder: []string{"images", "keep"},
 	}}
